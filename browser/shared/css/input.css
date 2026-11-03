@@ -8,6 +8,13 @@
     box-sizing: border-box;
   }
 
+  /* Native UI (select lists, scrollbars, checkboxes) must follow the app theme.
+     A select's open list is drawn outside the page, so give selects solid
+     backgrounds: a translucent one has no dark page behind it there. */
+  .dark {
+    color-scheme: dark;
+  }
+
   body {
     margin: 0;
     padding: 0;

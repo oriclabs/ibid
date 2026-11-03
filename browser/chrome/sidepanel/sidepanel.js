@@ -240,7 +240,7 @@ function renderCitationRow(item) {
               <input type="checkbox" class="cite-select mt-1 rounded text-saffron-500 focus:ring-saffron-500 shrink-0" data-id="${item.id}" ${isSelected ? 'checked' : ''}>
               <div class="min-w-0 flex-1 btn-preview-toggle" data-id="${item.id}">
                 <div class="flex items-center gap-1.5">
-                  <span class="text-[9px] px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 uppercase shrink-0">${typeLabel}</span>
+                  <span class="text-[9px] px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 uppercase shrink-0">${typeLabel}</span>
                   <p class="font-medium text-sm truncate">${item.title || 'Untitled'}</p>
                 </div>
                 <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">${authors}${authors && year ? ' (' + year + ')' : year}</p>
@@ -1081,7 +1081,7 @@ function renderPreviewList(entries) {
           <input type="checkbox" class="import-checkbox mt-0.5 rounded text-saffron-500 focus:ring-saffron-500" data-index="${i}" checked>
           <div class="min-w-0 flex-1">
             <p class="text-sm font-medium truncate">${item.title || 'Untitled'}</p>
-            <p class="text-[10px] text-zinc-500 truncate"><span class="uppercase bg-zinc-100 dark:bg-zinc-800 px-1 rounded">${typeLabel}</span> ${authors}${year ? ` (${year})` : ''}</p>
+            <p class="text-[10px] text-zinc-500 truncate"><span class="uppercase bg-zinc-100 dark:bg-zinc-800 dark:text-zinc-400 px-1 rounded">${typeLabel}</span> ${authors}${year ? ` (${year})` : ''}</p>
             ${doiLink}
           </div>
         </label>`;
