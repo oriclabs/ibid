@@ -2559,27 +2559,19 @@ test.describe('Phase 11 — Resolver & PDF Improvements', () => {
     log('Phase 11: Firefox', 'Firefox manifest has correct structure', 'PASS');
   });
 
-  test('11.9 — Service worker has proxyFetch handler', async () => {
-    // Test proxyFetch via message to service worker
+  test('11.9 — Service worker has no general-purpose fetch proxy', async () => {
     const page = await ctx.context.newPage();
     await page.goto(`chrome-extension://${ctx.extensionId}/popup/popup.html`);
     await page.waitForTimeout(1000);
 
-    const result = await page.evaluate(async () => {
-      const res = await chrome.runtime.sendMessage({
-        action: 'proxyFetch',
-        url: 'https://httpbin.org/get',
-        options: { timeout: 5000 },
-      });
-      return res;
-    });
+    const result = await page.evaluate(() => chrome.runtime.sendMessage({
+      action: 'proxyFetch',
+      url: 'https://example.com/',
+    }));
 
-    if (result?.ok) {
-      expect(result.status).toBe(200);
-      log('Phase 11: ProxyFetch', 'proxyFetch handler works', 'PASS');
-    } else {
-      log('Phase 11: ProxyFetch', 'proxyFetch returned error (network issue?)', 'WARN', result?.error);
-    }
+    expect(result?.ok).toBeFalsy();
+    expect(result?.error).toContain('Unknown action');
+    log('Phase 11: ProxyFetch', 'proxyFetch handler removed', 'PASS');
 
     await page.close();
   });

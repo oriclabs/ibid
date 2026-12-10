@@ -25,7 +25,7 @@ Detailed Description:
 
 Ibid — from Latin "ibidem," meaning "in the same place" — is a citation manager built for students, researchers, and academics who need accurate references without compromising their privacy.
 
-Ibid runs a full Citation Style Language (CSL) engine directly in your browser using WebAssembly. All citation processing happens locally on your device. No data is sent to external servers. No account is required.
+Ibid runs a full Citation Style Language (CSL) engine directly in your browser using WebAssembly. All citation formatting happens locally on your device. The only network requests look up details for the page or identifier you are citing (from Crossref, OpenAlex, Open Library, NCBI PubMed and similar public services). No account is required.
 
 HOW IT WORKS
 
@@ -37,7 +37,7 @@ Ibid supports one-click citing from academic publishers, news sites, and general
 
 CITATION STYLES
 
-74 styles bundled offline, including APA, MLA, Chicago, Harvard, and IEEE. 2,600+ additional styles from the official CSL repository can be downloaded on demand. Once downloaded, they work offline.
+68 styles bundled offline, including APA, MLA, Chicago, Harvard, and IEEE. 2,600+ additional styles from the official CSL repository can be downloaded on demand. Once downloaded, they work offline.
 
 FEATURES
 
@@ -55,12 +55,14 @@ Library Management
   - Organize citations into projects
   - Star, tag, and search your references
   - Inline citation preview with per-entry style selection
-  - Duplicate detection
+  - Duplicate detection, with merging that keeps every tag, note and project
+  - Automatic backups: the last five versions of your library are kept before deletes, merges, restores and updates, and can be put back from Settings
   - Add entries manually with a built-in form
   - Side panel stays open while you research
 
 Import & Export
   - Import and export in common academic formats (BibTeX, RIS, CSL-JSON, and more)
+  - Export a formatted bibliography as text, HTML or Markdown in any style
   - Filter exports by project, type, or starred status
 
 Additional
@@ -74,20 +76,20 @@ PRIVACY
   - All citation processing happens locally in your browser
   - No telemetry, analytics, or tracking
   - No data collection — your library stays on your device
-  - Network requests only for identifier lookups and optional style downloads
+  - Network requests only to look up citation details and to download styles you choose
   - Minimal required permissions — no broad host access
   - Optional scholarly API access — requested only when needed, you choose whether to grant it
-  - Full privacy policy: https://ibid.tools/privacy
+  - Full privacy policy: https://ibid.oriclabs.com/privacy
 
 TECHNICAL DETAILS
 
 Ibid uses a Rust/WebAssembly citation engine powered by Hayagriva (the CSL processor from the Typst project) for accurate rendering of all 2,600+ official CSL styles. An embedded English locale ensures correct terms ("et al.," month names, ordinals). The WASM engine also handles BibTeX and RIS parsing for fast import and export.
 
 For questions, feedback, or bug reports:
-  Website: https://ibid.tools
+  Website: https://ibid.oriclabs.com
   GitHub: https://github.com/oriclabs/ibid
   Support: support@ibid.tools
-  Privacy Policy: https://ibid.tools/privacy
+  Privacy Policy: https://ibid.oriclabs.com/privacy
 
 ---
 

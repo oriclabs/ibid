@@ -1,12 +1,12 @@
 {
   "name": "ibid",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Privacy-first citation manager browser extension",
   "scripts": {
     "css:build": "npx tailwindcss -i ./browser/shared/css/input.css -o ./browser/chrome/styles/ibid.css --minify",
     "css:watch": "npx tailwindcss -i ./browser/shared/css/input.css -o ./browser/chrome/styles/ibid.css --watch",
-    "wasm:build": "cd crates/ibid-core && wasm-pack build --target web --out-dir ../../browser/shared/wasm --no-opt",
+    "wasm:build": "cd crates/ibid-core && wasm-pack build --target web --out-dir ../../browser/chrome/wasm --no-opt",
     "chrome:build": "npm run wasm:build && npm run css:build && node scripts/build-chrome.js",
     "dev": "npm run css:watch",
     "test:rust": "cd crates/ibid-core && cargo test",
@@ -14,6 +14,10 @@
     "test:styles": "node tests/real-world/test-all-styles.js",
     "test:urls": "node tests/real-world/test-real-urls.js",
     "test:e2e": "npx playwright test",
+    "test:contrast": "node scripts/check-contrast.cjs",
+    "site:dev": "npm --prefix website run dev",
+    "site:build": "npm --prefix website run build",
+    "site:check": "npm --prefix website run check",
     "test": "npm run test:rust && npm run test:js && npm run test:styles",
     "test:all": "npm run test:rust && npm run test:js && npm run test:styles && npm run test:urls"
   },

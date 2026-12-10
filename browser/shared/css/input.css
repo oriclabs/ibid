@@ -15,6 +15,32 @@
     color-scheme: dark;
   }
 
+  /* Readable placeholder text on every field background */
+  input::placeholder,
+  textarea::placeholder {
+    color: #71717a;
+    opacity: 1;
+  }
+
+  .dark input::placeholder,
+  .dark textarea::placeholder {
+    color: #aeaeb7;
+  }
+
+  /* Field outlines must reach 3:1 against what is around them (WCAG 1.4.11). The page
+     templates give fields light zinc borders; this sets every grey-bordered field at
+     once, and steps aside on focus so the focus colours show. */
+  :is(input, select, textarea).border[class*="border-zinc-"]:not(:focus) {
+    border-color: #85858e;
+  }
+  .dark :is(input, select, textarea).border[class*="border-zinc-"]:not(:focus) {
+    border-color: #76767f;
+  }
+  /* Popup fields not usually needed for the chosen source type */
+  .field-optional :is(input, select, textarea).border {
+    border-style: dashed;
+  }
+
   body {
     margin: 0;
     padding: 0;

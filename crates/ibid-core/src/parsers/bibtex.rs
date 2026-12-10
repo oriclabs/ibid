@@ -241,6 +241,13 @@ fn convert_to_csl(
     // Language
     item.language = fields.get("language").cloned();
 
+    // Put back any literal braces, in whichever fields they ended up
+    let item = match serde_json::to_string(&item) {
+        Ok(json) if json.contains('\u{E000}') || json.contains('\u{E001}') => {
+            serde_json::from_str(&restore_literal_braces(&json)).unwrap_or(item)
+        }
+        _ => item,
+    };
     Ok(ParsedEntry { item, warnings })
 }
 
@@ -537,6 +544,14 @@ fn read_quoted(input: &str, mut pos: usize) -> (String, usize) {
 // LaTeX cleanup
 // =============================================================================
 
+// Private-use characters standing in for literal braces while BibTeX's braces are removed
+const LITERAL_OPEN: &str = "\u{E000}";
+const LITERAL_CLOSE: &str = "\u{E001}";
+
+fn restore_literal_braces(s: &str) -> String {
+    s.replace(LITERAL_OPEN, "{").replace(LITERAL_CLOSE, "}")
+}
+
 fn strip_braces(s: &str) -> String {
     let s = s.trim();
     // Remove outer braces if present
@@ -562,7 +577,12 @@ fn clean_latex(s: &str) -> String {
         (r"\'a", "á"), (r"\'e", "é"), (r"\'i", "í"),
         (r"\'o", "ó"), (r"\'u", "ú"), (r"\`a", "à"),
         (r"\`e", "è"), (r"\`o", "ò"),
-        (r"\&", "&"), (r"\%", "%"), (r"\_", "_"),
+        (r"\&", "&"), (r"\%", "%"), (r"\_", "_"), (r"\#", "#"), (r"\$", "$"),
+        // What Ibid's own BibTeX export writes for characters BibTeX can't hold as they are.
+        // Literal braces become placeholders, so stripping BibTeX's own braces keeps them;
+        // restore_literal_braces puts them back.
+        (r"\textbraceleft{}", LITERAL_OPEN), (r"\textbraceright{}", LITERAL_CLOSE), (r"\textbackslash{}", "\\"),
+        (r"\textbraceleft", LITERAL_OPEN), (r"\textbraceright", LITERAL_CLOSE), (r"\textbackslash", "\\"),
         (r"\textendash", "\u{2013}"), (r"\textemdash", "\u{2014}"),
         ("--", "\u{2013}"), ("---", "\u{2014}"),
         (r"\textit", ""), (r"\textbf", ""), (r"\emph", ""),

@@ -6,8 +6,10 @@ use hayagriva::types::{
     Date, EntryType, FormatString, MaybeTyped, Numeric, PageRanges,
     Person, PersonRole, PersonsWithRoles, Publisher, QualifiedUrl, SerialNumber,
 };
+use hayagriva::citationberg::{FontStyle, FontVariant, FontWeight, TextDecoration, VerticalAlign};
 use hayagriva::{
-    BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, Entry,
+    BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, ElemChild, ElemChildren,
+    Entry, Formatting,
 };
 use std::collections::BTreeMap;
 
@@ -243,11 +245,57 @@ fn csl_item_to_entry(item: &CslItem) -> Entry {
 // Public rendering API
 // =============================================================================
 
+fn parse_style(style_xml: &str) -> Result<citationberg::IndependentStyle> {
+    citationberg::IndependentStyle::from_xml(&add_implied_name_elements(style_xml))
+        .map_err(|e| IbidError::CslParse(format!("{:?}", e)))
+}
+
+/// `<names variable="editor"><label prefix=", "/></names>` has no `<name>`, so the label
+/// follows the names ("Diaz M, editor"), as the CSL spec and other processors have it.
+/// hayagriva 0.9 puts such a label first (", editorDiaz M"), so add the `<name/>` the spec
+/// implies, which changes nothing else (an empty name element inherits every name option).
+pub fn add_implied_name_elements(xml: &str) -> std::borrow::Cow<'_, str> {
+    if !xml.contains("<names") {
+        return std::borrow::Cow::Borrowed(xml);
+    }
+    let mut out = String::with_capacity(xml.len() + 64);
+    let mut rest = xml;
+    let mut changed = false;
+    while let Some(start) = rest.find("<names") {
+        let after_name = &rest[start + 6..];
+        let Some(tag_end) = after_name.find('>') else { break };
+        let tag = &after_name[..tag_end];
+        let is_open_tag = after_name.starts_with(|c: char| c.is_whitespace() || c == '>') && !tag.ends_with('/');
+        out.push_str(&rest[..start + 6 + tag_end + 1]);
+        rest = &after_name[tag_end + 1..];
+        if !is_open_tag {
+            continue;
+        }
+        let body = rest.trim_start();
+        if !body.starts_with("<label") {
+            continue;
+        }
+        // This element's own children run until its <substitute> or closing tag
+        let own_end = [body.find("</names>"), body.find("<substitute")]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(body.len());
+        let own = &body[..own_end];
+        let has_name = own.contains("<name ") || own.contains("<name>") || own.contains("<name/>");
+        if !has_name {
+            out.push_str("<name/>");
+            changed = true;
+        }
+    }
+    out.push_str(rest);
+    if changed { std::borrow::Cow::Owned(out) } else { std::borrow::Cow::Borrowed(xml) }
+}
+
 /// Render both bibliography and in-text citation using hayagriva.
 /// Returns plain text output (no ANSI codes, no HTML).
 pub fn render_both(item: &CslItem, style_xml: &str) -> Result<(String, String)> {
-    let style = citationberg::IndependentStyle::from_xml(style_xml)
-        .map_err(|e| IbidError::CslParse(format!("{:?}", e)))?;
+    let style = parse_style(style_xml)?;
 
     let entry = csl_item_to_entry(item);
     let locales = en_us_locale();
@@ -280,12 +328,94 @@ pub fn render_both(item: &CslItem, style_xml: &str) -> Result<(String, String)> 
     Ok((bib, intext))
 }
 
-/// Render both as HTML (with <i>, <b>, etc. tags).
-pub fn render_both_html(item: &CslItem, style_xml: &str) -> Result<(String, String)> {
-    use hayagriva::BufWriteFormat;
+/// The output of one render: plain text plus a safe HTML version of the bibliography.
+pub struct RenderedBoth {
+    pub bibliography: String,
+    pub bibliography_html: String,
+    pub intext: String,
+}
 
-    let style = citationberg::IndependentStyle::from_xml(style_xml)
-        .map_err(|e| IbidError::CslParse(format!("{:?}", e)))?;
+fn escape_html_into(text: &str, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+fn formatted_to_html(text: &str, f: &Formatting, out: &mut String) {
+    let italic = f.font_style == FontStyle::Italic;
+    let bold = f.font_weight == FontWeight::Bold;
+    let underline = f.text_decoration == TextDecoration::Underline;
+    let small_caps = f.font_variant == FontVariant::SmallCaps;
+    let sup = f.vertical_align == VerticalAlign::Sup;
+    let sub = f.vertical_align == VerticalAlign::Sub;
+
+    if italic { out.push_str("<i>"); }
+    if bold { out.push_str("<b>"); }
+    if underline { out.push_str("<u>"); }
+    if small_caps { out.push_str("<span style=\"font-variant:small-caps\">"); }
+    if sup { out.push_str("<sup>"); }
+    if sub { out.push_str("<sub>"); }
+    escape_html_into(text, out);
+    if sub { out.push_str("</sub>"); }
+    if sup { out.push_str("</sup>"); }
+    if small_caps { out.push_str("</span>"); }
+    if underline { out.push_str("</u>"); }
+    if bold { out.push_str("</b>"); }
+    if italic { out.push_str("</i>"); }
+}
+
+/// Serialize rendered output as HTML. hayagriva's own HTML writer does not escape
+/// text, and item fields can come from web pages, so all text is escaped here and
+/// only formatting tags are emitted.
+fn children_to_html(children: &ElemChildren, out: &mut String) {
+    for child in &children.0 {
+        match child {
+            ElemChild::Text(t) => formatted_to_html(&t.text, &t.formatting, out),
+            ElemChild::Link { text, .. } => formatted_to_html(&text.text, &text.formatting, out),
+            ElemChild::Markup(m) => escape_html_into(m, out),
+            ElemChild::Elem(e) => {
+                let block = e.display == Some(citationberg::Display::Block);
+                if block && !out.is_empty() { out.push_str("<br>"); }
+                children_to_html(&e.children, out);
+            }
+            ElemChild::Transparent { .. } => {}
+        }
+    }
+}
+
+/// APA gives web pages a "year, month day" date, and hayagriva keeps the comma when only
+/// the year is known. Turns "(2022,)" into "(2022)".
+fn fix_year_only_date(text: String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find('(') {
+        let after = &rest[start + 1..];
+        let is_year_comma = after.len() >= 6
+            && after.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+            && after[4..].starts_with(",)");
+        out.push_str(&rest[..=start]);
+        if is_year_comma {
+            out.push_str(&after[..4]);
+            out.push(')');
+            rest = &after[6..];
+        } else {
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Render plain text and safe HTML in a single pass.
+pub fn render_all(item: &CslItem, style_xml: &str) -> Result<RenderedBoth> {
+    let style = parse_style(style_xml)?;
 
     let entry = csl_item_to_entry(item);
     let locales = en_us_locale();
@@ -303,13 +433,13 @@ pub fn render_both_html(item: &CslItem, style_xml: &str) -> Result<(String, Stri
         locale_files: &locales,
     });
 
-    let bib = rendered
+    let (bibliography, bibliography_html) = rendered
         .bibliography
         .and_then(|b| {
             b.items.first().map(|i| {
-                let mut buf = String::new();
-                let _ = i.content.write_buf(&mut buf, BufWriteFormat::Html);
-                buf
+                let mut html = String::new();
+                children_to_html(&i.content, &mut html);
+                (fix_year_only_date(format!("{:#}", i.content)), fix_year_only_date(html))
             })
         })
         .unwrap_or_default();
@@ -317,14 +447,80 @@ pub fn render_both_html(item: &CslItem, style_xml: &str) -> Result<(String, Stri
     let intext = rendered
         .citations
         .first()
-        .map(|c| {
-            let mut buf = String::new();
-            let _ = c.citation.write_buf(&mut buf, BufWriteFormat::Html);
-            buf
-        })
+        .map(|c| format!("{:#}", c.citation))
         .unwrap_or_default();
 
-    Ok((bib, intext))
+    Ok(RenderedBoth { bibliography, bibliography_html, intext })
+}
+
+/// One entry of a whole bibliography: its label for numbered styles ("[1]", "1."), and its text.
+pub struct RenderedEntry {
+    pub label: String,
+    pub text: String,
+    pub html: String,
+}
+
+/// Render a whole bibliography in one pass, so the style sorts it and numbers it
+/// (numbered styles number entries in the order given, as if cited in that order).
+pub fn render_bibliography_list(items: &[CslItem], style_xml: &str) -> Result<Vec<RenderedEntry>> {
+    let style = parse_style(style_xml)?;
+    let locales = en_us_locale();
+
+    // A library can hold two entries with the same ID; give each its own key so none is lost
+    let entries: Vec<Entry> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let mut it = item.clone();
+            it.id = format!("ibid-{}", i);
+            csl_item_to_entry(&it)
+        })
+        .collect();
+
+    let mut driver = BibliographyDriver::new();
+    for entry in &entries {
+        driver.citation(CitationRequest::from_items(
+            vec![CitationItem::with_entry(entry)],
+            &style,
+            &locales,
+        ));
+    }
+    let rendered = driver.finish(BibliographyRequest {
+        style: &style,
+        locale: None,
+        locale_files: &locales,
+    });
+
+    Ok(rendered
+        .bibliography
+        .map(|b| {
+            b.items
+                .iter()
+                .map(|i| {
+                    let label = i
+                        .first_field
+                        .as_ref()
+                        .map(|f| format!("{:#}", ElemChildren(vec![f.clone()])))
+                        .unwrap_or_default();
+                    let mut html = String::new();
+                    children_to_html(&i.content, &mut html);
+                    RenderedEntry {
+                        label: label.trim().to_string(),
+                        text: fix_year_only_date(format!("{:#}", i.content)),
+                        html: fix_year_only_date(html),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// Render both as safe HTML (bibliography and in-text).
+pub fn render_both_html(item: &CslItem, style_xml: &str) -> Result<(String, String)> {
+    let r = render_all(item, style_xml)?;
+    let mut intext = String::new();
+    escape_html_into(&r.intext, &mut intext);
+    Ok((r.bibliography_html, intext))
 }
 
 /// Render a bibliography entry only.
@@ -403,6 +599,63 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join(format!("../../browser/chrome/styles/csl/{}.csl", name))
         ).unwrap()
+    }
+
+    fn book_item(title: &str) -> CslItem {
+        CslItem {
+            id: "book1".into(),
+            item_type: ItemType::Book,
+            title: Some(title.into()),
+            author: Some(vec![Name { family: Some("Smith".into()), given: Some("Jane".into()), ..Default::default() }]),
+            issued: Some(DateVariable { date_parts: Some(vec![vec![2020]]), ..Default::default() }),
+            publisher: Some("Acme & Sons".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_year_only_webpage_has_no_stray_comma() {
+        let mut item = book_item("A Web Page");
+        item.item_type = ItemType::Webpage;
+        let r = render_all(&item, &load_style("apa")).unwrap();
+        assert!(r.bibliography.contains("(2020)"), "{}", r.bibliography);
+        assert!(r.bibliography_html.contains("(2020)"), "{}", r.bibliography_html);
+        assert_eq!(fix_year_only_date("A (1999,) B (2000, March) C (12,)".into()), "A (1999) B (2000, March) C (12,)");
+    }
+
+    #[test]
+    fn test_html_output_has_italics_and_matching_text() {
+        let r = render_all(&book_item("The Art of Testing"), &load_style("apa")).unwrap();
+        assert!(r.bibliography_html.contains("<i>"), "Book title should be italic: {}", r.bibliography_html);
+        assert!(r.bibliography_html.contains("The Art of Testing"), "{}", r.bibliography_html);
+        assert!(!r.bibliography.contains('<'), "Plain text must have no tags: {}", r.bibliography);
+    }
+
+    #[test]
+    fn test_html_output_escapes_page_controlled_text() {
+        let evil = "A <img src=x onerror=alert(1)> & \"title\"";
+        let r = render_all(&book_item(evil), &load_style("apa")).unwrap();
+        assert!(!r.bibliography_html.contains("<img"), "Markup must be escaped: {}", r.bibliography_html);
+        assert!(r.bibliography_html.contains("&lt;img"), "{}", r.bibliography_html);
+        assert!(r.bibliography_html.contains("Acme &amp; Sons"), "{}", r.bibliography_html);
+    }
+
+    #[test]
+    fn test_standard_csl_json_underscore_types_parse() {
+        for (raw, expected) in [
+            ("motion_picture", ItemType::MotionPicture),
+            ("legal_case", ItemType::LegalCase),
+            ("musical_score", ItemType::MusicalScore),
+            ("personal_communication", ItemType::PersonalCommunication),
+            ("motion-picture", ItemType::MotionPicture),
+            ("legal-case", ItemType::LegalCase),
+        ] {
+            let item: CslItem = serde_json::from_str(&format!(r#"{{"id":"a","type":"{raw}"}}"#)).unwrap();
+            assert_eq!(item.item_type, expected, "{raw}");
+        }
+        // Existing saved data keeps its hyphenated spelling when written back out.
+        let item: CslItem = serde_json::from_str(r#"{"id":"a","type":"motion_picture"}"#).unwrap();
+        assert!(serde_json::to_string(&item).unwrap().contains("motion-picture"));
     }
 
     #[test]

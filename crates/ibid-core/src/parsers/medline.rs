@@ -82,7 +82,8 @@ pub fn parse_medline(input: &str) -> ParseResult {
     for line in input.lines() {
         // MEDLINE format: 4-char tag, space, dash, space, value
         // Or continuation line (starts with spaces)
-        if line.len() >= 6 && &line[4..6] == "- " {
+        // `get` instead of indexing: a line with non-ASCII text in its first bytes must not panic
+        if line.get(4..6) == Some("- ") {
             // Flush previous field
             if !current_tag.is_empty() {
                 if let Some(ref mut item) = current {

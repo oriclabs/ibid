@@ -5,13 +5,13 @@
 </p>
 
 <p align="center">
-  <strong>One-click citations. 74 styles. Zero data collection.</strong><br>
+  <strong>One-click citations. 68 styles. Zero data collection.</strong><br>
   A browser extension that gets citations right — built with Rust/WASM, Tailwind CSS, and Vanilla JS.
 </p>
 
 <p align="center">
-  <a href="https://ibid.tools">Website</a> ·
-  <a href="https://ibid.tools/privacy.html">Privacy Policy</a> ·
+  <a href="https://ibid.oriclabs.com">Website</a> ·
+  <a href="https://ibid.oriclabs.com/privacy">Privacy Policy</a> ·
   <a href="#installation">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#development">Development</a>
@@ -33,16 +33,15 @@ Ibid fixes all of these. All processing happens locally in your browser via Rust
 
 ### Core
 - **One-click cite** any webpage — metadata auto-extracted from structured data (JSON-LD, Highwire Press, Dublin Core, OpenGraph)
-- **74 citation styles** bundled offline — APA (6th, 7th), MLA (8th, 9th), Chicago (16th, 17th), Harvard, IEEE, Vancouver, Nature, Science, Lancet, OSCOLA, Bluebook, and 60+ more
+- **68 citation styles** bundled offline — APA (6th, 7th), MLA (8th, 9th), Chicago (16th, 17th), Harvard, IEEE, Vancouver, Nature, Science, Lancet, OSCOLA, Bluebook, and more; any other style from the CSL repository can be downloaded
 - **Smart auto-enhance** — paste a DOI, ISBN, PMID, or arXiv ID and Ibid resolves full metadata via CrossRef, Open Library, NCBI, or arXiv
 - **15 site-specific extractors** — Google Scholar, PubMed, arXiv, ResearchGate, Scopus, SSRN, JSTOR, IEEE Xplore, ScienceDirect, Springer, Wiley, and more
 - **NER-based fallback** — detects author names and dates from page text when structured metadata is missing
 
 ### Citation Formatting
-- **6 style families** with correct formatting: APA, MLA, Chicago, Harvard, IEEE, Vancouver
+- **Official CSL style files**, rendered by a CSL processor ([hayagriva](https://github.com/typst/hayagriva)) compiled to WebAssembly, so each style's own rules for names, dates, pages and sorting apply
 - **Parenthetical and narrative** in-text citations (toggle with P/N)
 - **Per-project styles** — each project can use a different citation style
-- **Custom style editor** — create your own citation format with live preview
 - **Source type validation** — warns if selected type doesn't match metadata, suggests corrections
 
 ### Library Management
@@ -52,27 +51,28 @@ Ibid fixes all of these. All processing happens locally in your browser via Rust
 - **Star, notes, quotes** — annotate and mark favorites
 - **Sort & filter** — by date, author, title, year, type, project, tag, starred
 - **Bulk operations** — select multiple, star/unstar/delete in batch
+- **Automatic backups** — the last five versions of your library are kept before deletes, merges, restores and updates, and can be put back from Settings
 - **Duplicate detection** — on add and import, with merge UI
 - **Search** — full-text across all fields
 
 ### Import & Export
 - **Import 7 formats**: BibTeX, RIS, CSL-JSON, EndNote XML, MEDLINE/NBIB, CSV, TSV
-- **Export 10 formats**: BibTeX, RIS, CSL-JSON, CSV, TSV, YAML, Word XML, Formatted Text, HTML, Markdown
+- **Export 10 formats**: BibTeX, RIS, CSL-JSON, CSV, TSV, YAML, Word XML, and a formatted bibliography as text, HTML or Markdown in any style
 - **Auto-detect format** — paste any text and Ibid figures out the format
 - **Selective import** — preview entries with checkboxes before importing
 - **Migration wizard** — guided import from Zotero, Mendeley, EndNote
-- **JS fallback parsers** — BibTeX/RIS/CSL-JSON work even if WASM fails
+- **JS fallback** — BibTeX, RIS and CSL-JSON import and export, and CSV export, still work if WASM fails to load
 
 ### Other
 - **Omnibox** — type `cite` in the address bar to search or resolve identifiers
-- **Context menu** — right-click to cite pages, links, or save selected text as quotes
+- **Context menu** — right-click to cite pages or links, look up a selected DOI/ISBN, or import selected DOIs
 - **Keyboard shortcuts** — `Ctrl+Shift+C` to cite, `Enter` to copy, `Ctrl+Shift+S` for side panel
 - **Citation count badge** — saffron badge on the icon shows your library size
 - **Dark mode** — follows system or manual toggle (Light/System/Dark)
 - **First-run onboarding** — welcome page with getting started guide
 - **Embedded help** — full documentation with sidebar navigation
 - **Custom dialogs** — non-blocking confirm/alert (no browser-blocking popups)
-- **Backup/restore** — export and import your entire library as JSON
+- **Backup/restore** — export and import your entire library as JSON; a damaged backup file is rejected without touching your library
 - **PDF detection** — extracts metadata from PDF pages viewed in browser (experimental — results vary by PDF; some extract perfectly, others may give partial or unexpected results due to inconsistent metadata across publishers)
 
 ## Tech Stack
@@ -82,7 +82,7 @@ Ibid fixes all of these. All processing happens locally in your browser via Rust
 | Core engine | Rust → WebAssembly (parsers, serializers) |
 | UI | Vanilla JS + Tailwind CSS (no frameworks) |
 | Extension | Chrome Manifest V3 (service worker, side panel, content scripts) |
-| Storage | IndexedDB (citations) + chrome.storage.local (settings) |
+| Storage | chrome.storage.local (citations and settings) |
 | Build | wasm-pack, Tailwind CLI, Node.js scripts |
 
 ## Installation
@@ -116,7 +116,7 @@ node scripts/build-chrome.js
 # 1. Go to chrome://extensions/
 # 2. Enable Developer Mode
 # 3. Click "Load unpacked"
-# 4. Select the browser/dist/chrome/ directory
+# 4. Select the browser/dist/chrome-unpacked/ directory
 ```
 
 ### Prerequisites
@@ -138,7 +138,7 @@ ibid/
 │   │   ├── serializers/       # BibTeX, RIS, CSV, Word XML, YAML
 │   │   ├── types.rs           # CSL-JSON data model
 │   │   └── wasm_api.rs        # WASM bindings
-│   └── tests/                 # 182 Rust tests
+│   └── tests/                 # Rust tests
 ├── browser/
 │   ├── chrome/                # Chrome extension source
 │   │   ├── background/        # Service worker, resolver, DB, fallback parsers
@@ -149,15 +149,16 @@ ibid/
 │   │   ├── help/              # Embedded documentation
 │   │   ├── onboarding/        # First-run welcome page
 │   │   ├── shared/            # Dialog, toast components
-│   │   ├── styles/csl/        # 74 bundled CSL style files
+│   │   ├── styles/csl/        # Bundled CSL style files
 │   │   └── icons/             # Extension icons (16-128px)
 │   ├── shared/                # Shared assets (CSS, icons, WASM)
 │   ├── edge/                  # Edge store listing
 │   └── dist/                  # Built extension (gitignored)
-├── website/src/               # Landing page + privacy policy
+├── website/                   # ibid.oriclabs.com (Astro), see website/DEPLOY.md
 ├── tests/
-│   ├── extension/             # 202 JS tests
-│   └── real-world/            # 89 style tests + 38 URL tests
+│   ├── extension/             # JS unit tests
+│   ├── e2e/                   # Playwright tests that drive the real extension
+│   └── real-world/            # Style output and live-URL tests
 └── scripts/                   # Build, icon gen, CSL fetch scripts
 ```
 
@@ -171,10 +172,12 @@ npm test
 npm run test:all
 
 # Individual test suites
-npm run test:rust      # 182 Rust tests
-npm run test:js        # 202 JS tests
-npm run test:styles    # 89 style formatting tests
-npm run test:urls      # 38 real-world URL tests
+npm run test:rust      # Rust tests
+npm run test:js        # JS unit tests
+npm run test:styles    # Style formatting tests
+npm run test:urls      # Real-world URL tests (needs network)
+npm run test:e2e       # Drives the real extension in Chromium (Playwright)
+npm run test:contrast  # WCAG AA contrast of every extension view, light and dark
 
 # Build
 npm run wasm:build     # Compile Rust to WASM
@@ -187,24 +190,10 @@ npm run css:watch      # Watch Tailwind CSS changes
 
 ### Test Suite
 
-| Suite | Count | Coverage |
-|-------|-------|---------|
-| Rust — CSL engine | 31 | Parser, locale, renderer |
-| Rust — Style parsing | 6 | All 9 bundled styles |
-| Rust — Rendering | 27 | All styles, edge cases |
-| Rust — Names/Dates | 9 | Particles, suffixes, corporate |
-| Rust — Parsers | 50 | BibTeX, RIS, EndNote XML, MEDLINE, CSV |
-| Rust — Serializers | 34 | BibTeX, RIS, CSV, Word XML, YAML |
-| Rust — Types | 15 | All 44 CSL item types |
-| Rust — Locale | 10 | Months, terms, plurals |
-| JS — Extractor | 17 | Name/date parsing |
-| JS — Popup logic | 33 | Authors, dates, duplicates |
-| JS — Resolver | 18 | DOI/ISBN/PMID/arXiv detection |
-| JS — Validation | 24 | Type validation, domain filtering |
-| JS — Fallback parsers | 18 | WASM-free BibTeX/RIS roundtrips |
-| JS — Phase 4 | 82 | Site detection, NER, PDF, omnibox, styles |
-| Style formatting | 89 | APA, MLA, Chicago, Harvard, IEEE, Vancouver |
-| **Total** | **473** | |
+- **Rust** (`crates/ibid-core/tests`): parsers, serializers and export escaping, bibliography rendering in the bundled styles, and inputs that must never crash the engine
+- **JS unit** (`tests/extension`): library changes, automatic backups, backup validation, duplicate matching, PubMed mapping, formatted export files
+- **End-to-end** (`tests/e2e`): a real upgrade from the v0.1.0 store release with a saved library, saving from two pages at once, delete/merge/restore flows, dialogs, export and copy
+- **Contrast** (`scripts/check-contrast.cjs`): every popup, side panel, settings and help state in light and dark mode
 
 ## Privacy
 
@@ -213,23 +202,23 @@ Ibid is designed with privacy as a core principle:
 - **Zero telemetry** — no analytics, tracking, or usage data
 - **Local processing** — all citation formatting runs in Rust/WASM in your browser
 - **No bandwidth abuse** — unlike some competitors, Ibid never uses your connection for scraping
-- **Minimal permissions** — `activeTab`, `scripting`, `storage`, `sidePanel`, `contextMenus`
+- **Minimal permissions** — `activeTab`, `scripting`, `storage`, `contextMenus`, plus `sidePanel` and `unlimitedStorage` on Chrome and Edge; scholarly lookups (arXiv, Semantic Scholar, Wikipedia, doi.org) only after you allow them in Settings
 - **No account required** — everything works without signing in
-- **Network requests** — only when YOU click Enhance (CrossRef, Open Library, NCBI, arXiv APIs)
+- **Network requests** — only when you open Ibid on a page or click Enhance. See the [privacy policy](https://ibid.oriclabs.com/privacy) for exactly what is sent to which service
 
-Full privacy policy: [ibid.tools/privacy.html](https://ibid.tools/privacy.html)
+Full privacy policy: [ibid.oriclabs.com/privacy](https://ibid.oriclabs.com/privacy)
 
 ## Supported Citation Styles
 
-74 styles bundled offline, including:
+68 styles bundled offline, including:
 
 **By edition:** APA 7th, APA 6th, MLA 9th, MLA 8th, Chicago 17th, Chicago 16th
 
 **By field:**
 - Psychology: APA, APA-CV
-- Humanities: MLA, Chicago, Turabian, MHRA, SBL
-- Medicine: Vancouver, AMA, Lancet, NEJM, BMJ, NLM
-- Science: Nature, Science, Cell, PNAS, Annual Reviews
+- Humanities: MLA, Chicago, SBL
+- Medicine: Vancouver (NLM), AMA, Lancet, NEJM
+- Science: Nature, Science, Cell, Annual Reviews
 - Engineering: IEEE, ASCE, ASME
 - Chemistry: ACS, RSC, Angewandte Chemie
 - Computer Science: ACM, Springer LNCS
@@ -241,11 +230,12 @@ Full privacy policy: [ibid.tools/privacy.html](https://ibid.tools/privacy.html)
 ## Roadmap
 
 - [x] Phase 1 — Core extension (cite, import/export, library)
-- [x] Phase 2 — Additional formats, tags, duplicates, IndexedDB, cloud sync UI
+- [x] Phase 2 — Additional formats, tags, duplicates
 - [x] Phase 3 — Omnibox, annotations, toast notifications
 - [x] Phase 4 — Enhanced extraction, custom style editor, PDF support
 - [ ] Phase 5 — Google Docs add-on, collaborative bibliographies, citation graph
-- [ ] Phase 6 — Firefox/Safari/Edge ports
+- [x] Firefox and Edge versions
+- [ ] Safari version
 
 ## Contributing
 

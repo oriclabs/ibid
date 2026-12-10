@@ -8,6 +8,9 @@ window.__ibidExtractorLoaded = true;
 (() => {
   'use strict';
 
+  /** Text with invisible formatting characters removed and whitespace collapsed. */
+  const strip = (s) => String(s || '').replace(/[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu, '').replace(/\s+/g, ' ').trim();
+
   // -------------------------------------------------------------------------
   // Metadata extraction
   // -------------------------------------------------------------------------
@@ -73,36 +76,40 @@ window.__ibidExtractorLoaded = true;
   // JSON-LD
   // -------------------------------------------------------------------------
 
+  const JSON_LD_TYPES = ['ScholarlyArticle', 'Article', 'NewsArticle', 'BlogPosting', 'WebPage'];
+
   function extractJsonLd(meta) {
     const scripts = document.querySelectorAll(
       'script[type="application/ld+json"]'
     );
     for (const script of scripts) {
       try {
-        let data = JSON.parse(script.textContent);
-        if (Array.isArray(data)) data = data[0];
-        if (data['@graph']) data = data['@graph'][0];
+        // A block can hold one object, a list, or a @graph, and the article is often not first
+        const nodes = [].concat(JSON.parse(script.textContent))
+          .flatMap((n) => (n && n['@graph'] ? [].concat(n['@graph']) : [n]));
 
-        const type = data['@type'];
-        if (
-          type === 'ScholarlyArticle' ||
-          type === 'Article' ||
-          type === 'NewsArticle' ||
-          type === 'BlogPosting' ||
-          type === 'WebPage'
-        ) {
+        for (const data of nodes) {
+        if (!data || typeof data !== 'object') continue;
+        const types = [].concat(data['@type'] || []);
+        const type = types.find((t) => JSON_LD_TYPES.includes(t));
+        if (type) {
           meta.title = meta.title || data.headline || data.name;
           meta['container-title'] =
             meta['container-title'] ||
             data.publisher?.name ||
             data.isPartOf?.name;
-          meta.DOI = meta.DOI || data.sameAs?.match?.(/10\.\d{4,}/)?.[0];
+          const doiSources = [].concat(data.sameAs || [], data.identifier || [])
+            .map((v) => (typeof v === 'string' ? v : v?.value || ''))
+            .join(' ');
+          const doiMatch = doiSources.match(/10\.\d{4,}\/[^\s"'<>]+/);
+          if (doiMatch) meta.DOI = meta.DOI || doiMatch[0].replace(/[.,;:)\]}>]+$/, '');
 
           if (data.datePublished) {
             meta.issued = meta.issued || parseDate(data.datePublished);
           }
 
-          if (data.author) {
+          // Several blocks can describe the same article, so only take authors once
+          if (data.author && meta.author.length === 0) {
             const authors = Array.isArray(data.author)
               ? data.author
               : [data.author];
@@ -128,6 +135,7 @@ window.__ibidExtractorLoaded = true;
           if (type === 'ScholarlyArticle') meta.type = 'article-journal';
           else if (type === 'NewsArticle') meta.type = 'article-newspaper';
           else if (type === 'BlogPosting') meta.type = 'post-weblog';
+        }
         }
       } catch (e) {
         // Ignore malformed JSON-LD
@@ -483,7 +491,7 @@ window.__ibidExtractorLoaded = true;
     if (meta.type === 'webpage') {
       const ogType = getMeta('og:type', 'property');
       if (ogType === 'book' || ogType === 'books.book') meta.type = 'book';
-      else if (ogType === 'video.movie' || ogType === 'video.other') meta.type = 'motion_picture';
+      else if (ogType === 'video.movie' || ogType === 'video.other') meta.type = 'motion-picture';
       else if (ogType === 'music.song') meta.type = 'song';
 
       const isbnMeta = getMeta('book:isbn') || getMeta('isbn') || getMeta('citation_isbn');
@@ -505,7 +513,6 @@ window.__ibidExtractorLoaded = true;
     }
 
     // --- DOM key-value extraction (last resort, fills gaps for any type) ---
-    const strip = (s) => (s || '').replace(/[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu, '').replace(/\s+/g, ' ').trim();
 
     const v = (key) => {
       const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'HEAD', 'META', 'LINK', 'TITLE']);
@@ -824,8 +831,9 @@ window.__ibidExtractorLoaded = true;
     if (!str) return null;
     str = str.trim();
 
-    // ISO 8601: 2023-05-15, 2023-05, 2023
-    const isoMatch = str.match(/^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?/);
+    // ISO 8601 and the slash form common in citation_publication_date:
+    // 2023-05-15, 2023/05/15, 2023-05, 2023
+    const isoMatch = str.match(/^(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?/);
     if (isoMatch) {
       const parts = [parseInt(isoMatch[1], 10)];
       if (isoMatch[2]) parts.push(parseInt(isoMatch[2], 10));

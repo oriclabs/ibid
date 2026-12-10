@@ -37,8 +37,8 @@ pub fn serialize_yaml(items: &[CslItem]) -> String {
         }
 
         if let Some(ref ct) = item.container_title { out.push_str(&format!("    container-title: \"{}\"\n", yaml_escape(ct))); }
-        if let Some(ref v) = item.volume { out.push_str(&format!("    volume: \"{}\"\n", v)); }
-        if let Some(ref i) = item.issue { out.push_str(&format!("    issue: \"{}\"\n", i)); }
+        if let Some(ref v) = item.volume { out.push_str(&format!("    volume: \"{}\"\n", yaml_escape(&v.to_string()))); }
+        if let Some(ref i) = item.issue { out.push_str(&format!("    issue: \"{}\"\n", yaml_escape(&i.to_string()))); }
         if let Some(ref p) = item.page { out.push_str(&format!("    page: \"{}\"\n", yaml_escape(p))); }
         if let Some(ref doi) = item.doi { out.push_str(&format!("    DOI: \"{}\"\n", yaml_escape(doi))); }
         if let Some(ref url) = item.url { out.push_str(&format!("    URL: \"{}\"\n", yaml_escape(url))); }
@@ -51,8 +51,24 @@ pub fn serialize_yaml(items: &[CslItem]) -> String {
     out
 }
 
+/// Escape for a YAML double-quoted string: backslash, quote, and every control or line
+/// separator character, which would otherwise end the line or corrupt the file.
 fn yaml_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{2028}' => out.push_str("\\L"),
+            '\u{2029}' => out.push_str("\\P"),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

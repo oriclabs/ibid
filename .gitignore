@@ -26,3 +26,7 @@ package-lock.json
 requirements.txt
 reviews/
 *.bat
+
+# Test run output
+test-results/
+tests/e2e/report/

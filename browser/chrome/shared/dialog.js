@@ -2,6 +2,10 @@
 // Usage:
 //   const ok = await ibidConfirm('Delete 3 citations?', 'This cannot be undone.', { confirmText: 'Delete', danger: true });
 //   await ibidAlert('Imported 5 citations!', 'success');
+//
+// Dialogs follow the page's light or dark theme, keep keyboard focus inside while open, and
+// put it back where it was when they close. A dangerous confirm starts on Cancel, so pressing
+// Enter can't delete anything by accident.
 
 let dialogContainer = null;
 
@@ -12,56 +16,98 @@ function ensureContainer() {
   document.body.appendChild(dialogContainer);
 }
 
+const isDark = () => document.documentElement.classList.contains('dark');
+
+function palette() {
+  return isDark()
+    ? { panel: '#27272a', title: '#fafafa', detail: '#d4d4d8', cancelBg: '#27272a', cancelText: '#e4e4e7', cancelBorder: '#71717a', shade: 'rgba(0,0,0,0.6)' }
+    : { panel: '#ffffff', title: '#18181b', detail: '#52525b', cancelBg: '#ffffff', cancelText: '#3f3f46', cancelBorder: '#a1a1aa', shade: 'rgba(0,0,0,0.3)' };
+}
+
+let dialogCount = 0;
+
+/**
+ * Show a dialog built by `render(ids, colours)`. Handles focus, Tab, Escape and cleanup.
+ * `onKey(e, close)` may handle extra keys. Resolves with whatever `close` is called with.
+ */
+function openDialog({ render, initialFocus, escapeValue, onKey }) {
+  ensureContainer();
+  return new Promise((resolve) => {
+    const n = ++dialogCount;
+    const ids = { title: `ibid-dlg-title-${n}`, detail: `ibid-dlg-detail-${n}` };
+    const c = palette();
+    const previous = document.activeElement;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'ibid-dialog-overlay';
+    overlay.style.cssText = `position:fixed;inset:0;background:${c.shade};z-index:99999;display:flex;align-items:center;justify-content:center;animation:ibidFadeIn 0.1s ease;`;
+    overlay.innerHTML = render(ids, c);
+    const box = overlay.firstElementChild;
+    box.setAttribute('role', 'alertdialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-labelledby', ids.title);
+    if (box.querySelector(`#${ids.detail}`)) box.setAttribute('aria-describedby', ids.detail);
+
+    let done = false;
+    const close = (value) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', keydown, true);
+      overlay.style.opacity = '0';
+      setTimeout(() => overlay.remove(), 100);
+      if (previous && typeof previous.focus === 'function' && document.contains(previous)) previous.focus();
+      resolve(value);
+    };
+
+    const keydown = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(escapeValue); return; }
+      if (e.key === 'Tab') {
+        // Keep focus inside the dialog
+        const buttons = [...box.querySelectorAll('button')];
+        const i = buttons.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? buttons.length - 1 : i - 1) : (i === buttons.length - 1 ? 0 : i + 1);
+        e.preventDefault();
+        buttons[next].focus();
+        return;
+      }
+      onKey?.(e, close);
+    };
+    document.addEventListener('keydown', keydown, true);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(escapeValue); });
+
+    dialogContainer.appendChild(overlay);
+    for (const btn of box.querySelectorAll('button[data-value]')) {
+      btn.addEventListener('click', () => close(JSON.parse(btn.dataset.value)));
+    }
+    box.querySelector(initialFocus)?.focus();
+  });
+}
+
+const BOX = (c, extra = '') => `background:${c.panel};border-radius:12px;padding:20px;max-width:320px;width:90%;box-shadow:0 20px 40px rgba(0,0,0,0.25);font-family:Inter,system-ui,sans-serif;animation:ibidScaleIn 0.15s ease;${extra}`;
+const BUTTON = 'padding:6px 16px;border-radius:6px;font-size:12px;cursor:pointer;';
+
 /**
  * Custom confirm dialog — returns Promise<boolean>
  * @param {string} title - Main message
  * @param {string} [detail] - Secondary detail text
  * @param {object} [opts] - { confirmText, cancelText, danger }
  */
-window.ibidConfirm = function(title, detail, opts = {}) {
-  ensureContainer();
-  return new Promise((resolve) => {
-    const confirmText = opts.confirmText || 'Confirm';
-    const cancelText = opts.cancelText || 'Cancel';
-    const danger = opts.danger || false;
-
-    const overlay = document.createElement('div');
-    overlay.className = 'ibid-dialog-overlay';
-    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.3);z-index:99999;display:flex;align-items:center;justify-content:center;animation:ibidFadeIn 0.1s ease;';
-
-    const btnColor = danger
-      ? 'background:#ef4444;color:white;'
-      : 'background:#f49707;color:white;';
-
-    overlay.innerHTML = `
-      <div style="background:white;border-radius:12px;padding:20px;max-width:320px;width:90%;box-shadow:0 20px 40px rgba(0,0,0,0.15);font-family:Inter,system-ui,sans-serif;animation:ibidScaleIn 0.15s ease;">
-        <p style="font-size:14px;font-weight:600;color:#18181b;margin:0 0 ${detail ? '6px' : '16px'};">${title}</p>
-        ${detail ? `<p style="font-size:12px;color:#71717a;margin:0 0 16px;line-height:1.5;">${detail}</p>` : ''}
+window.ibidConfirm = function (title, detail, opts = {}) {
+  const esc = window.IbidUtils.escapeHtml;
+  const danger = !!opts.danger;
+  return openDialog({
+    escapeValue: false,
+    // A dangerous action is never one keypress away
+    initialFocus: danger ? '#ibid-dlg-cancel' : '#ibid-dlg-confirm',
+    render: (ids, c) => `
+      <div style="${BOX(c)}">
+        <p id="${ids.title}" style="font-size:14px;font-weight:600;color:${c.title};margin:0 0 ${detail ? '6px' : '16px'};">${esc(title)}</p>
+        ${detail ? `<p id="${ids.detail}" style="font-size:12px;color:${c.detail};margin:0 0 16px;line-height:1.5;">${esc(detail)}</p>` : ''}
         <div style="display:flex;gap:8px;justify-content:flex-end;">
-          <button id="ibid-dlg-cancel" style="padding:6px 16px;border-radius:6px;border:1px solid #e4e4e7;background:white;font-size:12px;font-weight:500;cursor:pointer;color:#52525b;">${cancelText}</button>
-          <button id="ibid-dlg-confirm" style="padding:6px 16px;border-radius:6px;border:none;${btnColor}font-size:12px;font-weight:600;cursor:pointer;">${confirmText}</button>
+          <button id="ibid-dlg-cancel" type="button" data-value="false" style="${BUTTON}border:1px solid ${c.cancelBorder};background:${c.cancelBg};font-weight:500;color:${c.cancelText};">${esc(opts.cancelText || 'Cancel')}</button>
+          <button id="ibid-dlg-confirm" type="button" data-value="true" style="${BUTTON}border:none;font-weight:600;${danger ? 'background:#dc2626;color:#ffffff;' : 'background:#f49707;color:#18181b;'}">${esc(opts.confirmText || 'Confirm')}</button>
         </div>
-      </div>
-    `;
-
-    const cleanup = (result) => {
-      overlay.style.opacity = '0';
-      setTimeout(() => overlay.remove(), 100);
-      resolve(result);
-    };
-
-    overlay.querySelector('#ibid-dlg-cancel').addEventListener('click', () => cleanup(false));
-    overlay.querySelector('#ibid-dlg-confirm').addEventListener('click', () => cleanup(true));
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) cleanup(false); });
-
-    // Escape key cancels
-    const onKey = (e) => { if (e.key === 'Escape') { cleanup(false); document.removeEventListener('keydown', onKey); } };
-    document.addEventListener('keydown', onKey);
-
-    dialogContainer.appendChild(overlay);
-
-    // Focus confirm button
-    overlay.querySelector('#ibid-dlg-confirm').focus();
+      </div>`,
   });
 };
 
@@ -70,44 +116,32 @@ window.ibidConfirm = function(title, detail, opts = {}) {
  * @param {string} message
  * @param {string} [type] - 'success' | 'error' | 'info' | 'warning'
  */
-window.ibidAlert = function(message, type = 'info') {
-  ensureContainer();
-  return new Promise((resolve) => {
-    const colors = {
-      success: { bg: '#ecfdf5', border: '#a7f3d0', text: '#065f46', icon: '✓' },
-      error: { bg: '#fef2f2', border: '#fecaca', text: '#991b1b', icon: '✕' },
-      warning: { bg: '#fffbeb', border: '#fde68a', text: '#92400e', icon: '!' },
-      info: { bg: '#eff6ff', border: '#bfdbfe', text: '#1e40af', icon: 'i' },
-    };
-    const c = colors[type] || colors.info;
-
-    const overlay = document.createElement('div');
-    overlay.className = 'ibid-dialog-overlay';
-    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.3);z-index:99999;display:flex;align-items:center;justify-content:center;animation:ibidFadeIn 0.1s ease;';
-
-    overlay.innerHTML = `
-      <div style="background:white;border-radius:12px;padding:20px;max-width:320px;width:90%;box-shadow:0 20px 40px rgba(0,0,0,0.15);font-family:Inter,system-ui,sans-serif;text-align:center;animation:ibidScaleIn 0.15s ease;">
-        <div style="width:36px;height:36px;border-radius:50%;background:${c.bg};border:1px solid ${c.border};color:${c.text};display:flex;align-items:center;justify-content:center;margin:0 auto 12px;font-weight:700;font-size:16px;">${c.icon}</div>
-        <p style="font-size:13px;color:#3f3f46;margin:0 0 16px;line-height:1.5;">${message}</p>
-        <button id="ibid-dlg-ok" style="padding:6px 24px;border-radius:6px;border:none;background:#f49707;color:white;font-size:12px;font-weight:600;cursor:pointer;">OK</button>
-      </div>
-    `;
-
-    const cleanup = () => {
-      overlay.style.opacity = '0';
-      setTimeout(() => overlay.remove(), 100);
-      resolve();
-    };
-
-    overlay.querySelector('#ibid-dlg-ok').addEventListener('click', cleanup);
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) cleanup(); });
-
-    const onKey = (e) => { if (e.key === 'Escape' || e.key === 'Enter') { cleanup(); document.removeEventListener('keydown', onKey); } };
-    document.addEventListener('keydown', onKey);
-
-    dialogContainer.appendChild(overlay);
-    overlay.querySelector('#ibid-dlg-ok').focus();
-  });
+window.ibidAlert = function (message, type = 'info') {
+  const light = {
+    success: { bg: '#ecfdf5', border: '#a7f3d0', text: '#065f46', icon: '✓' },
+    error: { bg: '#fef2f2', border: '#fecaca', text: '#991b1b', icon: '✕' },
+    warning: { bg: '#fffbeb', border: '#fde68a', text: '#92400e', icon: '!' },
+    info: { bg: '#eff6ff', border: '#bfdbfe', text: '#1e40af', icon: 'i' },
+  };
+  const dark = {
+    success: { bg: '#064e3b', border: '#047857', text: '#a7f3d0', icon: '✓' },
+    error: { bg: '#7f1d1d', border: '#b91c1c', text: '#fecaca', icon: '✕' },
+    warning: { bg: '#78350f', border: '#b45309', text: '#fde68a', icon: '!' },
+    info: { bg: '#1e3a8a', border: '#1d4ed8', text: '#bfdbfe', icon: 'i' },
+  };
+  return openDialog({
+    escapeValue: undefined,
+    initialFocus: '#ibid-dlg-ok',
+    render: (ids, c) => {
+      const t = (isDark() ? dark : light)[type] || (isDark() ? dark : light).info;
+      return `
+      <div style="${BOX(c, 'text-align:center;')}">
+        <div aria-hidden="true" style="width:36px;height:36px;border-radius:50%;background:${t.bg};border:1px solid ${t.border};color:${t.text};display:flex;align-items:center;justify-content:center;margin:0 auto 12px;font-weight:700;font-size:16px;">${t.icon}</div>
+        <p id="${ids.title}" style="font-size:13px;color:${c.title};margin:0 0 16px;line-height:1.5;">${window.IbidUtils.escapeHtml(message)}</p>
+        <button id="ibid-dlg-ok" type="button" data-value="null" style="${BUTTON}padding:6px 24px;border:none;background:#f49707;color:#18181b;font-weight:600;">OK</button>
+      </div>`;
+    },
+  }).then(() => undefined);
 };
 
 // Add animation styles
@@ -115,5 +149,6 @@ const style = document.createElement('style');
 style.textContent = `
   @keyframes ibidFadeIn { from { opacity: 0; } to { opacity: 1; } }
   @keyframes ibidScaleIn { from { transform: scale(0.95); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .ibid-dialog-overlay, .ibid-dialog-overlay > div { animation: none !important; } }
 `;
 document.head.appendChild(style);

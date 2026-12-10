@@ -5,12 +5,38 @@ const $$ = (sel) => document.querySelectorAll(sel);
 
 // State
 let parsedEntries = [];
-let selectedIds = new Set();
+let manualAuthors = []; // names a manual-entry lookup filled in, kept exactly if unchanged
+let selectedRefs = new Set(); // rows the user ticked, by entry reference
 let activeChips = new Set();
 let activeTagFilters = new Set();
 let allCitations = []; // cache to avoid repeated storage reads
+let refByItem = new WeakMap(); // entry → reference ("0:id"); see IbidUtils.citationRefs
 let allTags = []; // tag definitions
-const previewPickers = new Map(); // citeId → picker instance
+const previewPickers = new Map(); // entry reference → picker instance
+
+/** Replace the cached library. Every assignment goes through here so references stay right. */
+function setCitations(list) {
+  allCitations = Array.isArray(list) ? list : [];
+  refByItem = new WeakMap();
+  IbidUtils.citationRefs(allCitations).forEach((ref, i) => {
+    if (allCitations[i] && typeof allCitations[i] === 'object') refByItem.set(allCitations[i], ref);
+  });
+}
+
+function refOf(item) {
+  return refByItem.get(item) || '';
+}
+
+/** The cached entry a row points at. */
+function itemByRef(ref) {
+  return allCitations[IbidUtils.indexOfRef(allCitations, ref)];
+}
+
+/** Read the library fresh and find the entry a row points at. */
+async function readWithRef(ref) {
+  const { citations = [] } = await chrome.storage.local.get(['citations']);
+  return { citations, index: IbidUtils.indexOfRef(citations, ref) };
+}
 
 // ---------------------------------------------------------------------------
 // Tab switching
@@ -19,18 +45,18 @@ const previewPickers = new Map(); // citeId → picker instance
 for (const btn of $$('.tab-btn')) {
   btn.addEventListener('click', () => {
     for (const b of $$('.tab-btn')) {
-      b.classList.remove('active', 'bg-saffron-100', 'dark:bg-saffron-900/30', 'text-saffron-700', 'dark:text-saffron-400');
-      b.classList.add('text-zinc-500');
+      b.classList.remove('active','bg-saffron-100','dark:bg-saffron-900/30','text-saffron-700','dark:text-saffron-400');
+      b.classList.add('text-zinc-500', 'dark:text-zinc-400');
     }
     for (const c of $$('.tab-content')) c.classList.add('hidden');
-    btn.classList.add('active', 'bg-saffron-100', 'dark:bg-saffron-900/30', 'text-saffron-700', 'dark:text-saffron-400');
-    btn.classList.remove('text-zinc-500');
+    btn.classList.add('active','bg-saffron-100','dark:bg-saffron-900/30','text-saffron-700','dark:text-saffron-400');
+    btn.classList.remove('text-zinc-500', 'dark:text-zinc-400');
     $(`#tab-${btn.dataset.tab}`).classList.remove('hidden');
     // Show/hide search bar and bulk bar — only relevant for Library tab
     const isLibrary = btn.dataset.tab === 'library';
     const searchBar = $('#search').closest('.border-b');
     if (searchBar) searchBar.classList.toggle('hidden', !isLibrary);
-    $('#bulk-bar').classList.toggle('hidden', !isLibrary || selectedIds.size === 0);
+    $('#bulk-bar').classList.toggle('hidden', !isLibrary || selectedRefs.size === 0);
     // Reload data when switching tabs
     if (btn.dataset.tab === 'library') loadCitations();
     if (btn.dataset.tab === 'export') { populateExportProjects(); updateExportCount(); }
@@ -44,7 +70,7 @@ for (const btn of $$('.tab-btn')) {
 
 async function loadCitations() {
   const { citations = [], projects = [], tags = [] } = await chrome.storage.local.get(['citations', 'projects', 'tags']);
-  allCitations = citations;
+  setCitations(citations);
   allTags = tags;
   populateProjectFilter(projects);
   renderTagFilters();
@@ -67,7 +93,7 @@ function populateProjectFilter(projects) {
 }
 
 function applyFiltersAndRender() {
-  let filtered = [...allCitations];
+  let filtered = allCitations.filter((c) => c && typeof c === 'object');
 
   // Project filter — handle both _projectIds (array) and _project (legacy singular)
   const projectId = $('#lib-project-filter').value;
@@ -82,16 +108,14 @@ function applyFiltersAndRender() {
   // Search filter
   const query = ($('#search').value || '').toLowerCase();
   if (query) {
-    filtered = filtered.filter(c =>
-      c.title?.toLowerCase().includes(query) ||
-      c.author?.some(a => a.family?.toLowerCase().includes(query) || a.given?.toLowerCase().includes(query)) ||
-      c.DOI?.toLowerCase().includes(query) ||
-      c.type?.toLowerCase().replace(/-/g, ' ').includes(query) ||
-      c['container-title']?.toLowerCase().includes(query) ||
-      c.keyword?.toLowerCase().includes(query) ||
-      c._tags?.some(t => t.toLowerCase().includes(query)) ||
-      c._notes?.toLowerCase().includes(query)
-    );
+    // Fields from imported files can be numbers or lists, so everything is read as text
+    const text = (v) => (Array.isArray(v) ? v.join(' ') : String(v ?? '')).toLowerCase();
+    const names = (list) => (Array.isArray(list) ? list : [])
+      .map((a) => (a && typeof a === 'object' ? `${a.given || ''} ${a.family || ''} ${a.literal || ''}` : '')).join(' ');
+    filtered = filtered.filter(c => [
+      c.title, names(c.author), c.DOI, c.ISBN, c.URL, text(c.type).replace(/[-_]/g, ' '),
+      c['container-title'], c.keyword, c._tags, c._notes,
+    ].some((v) => text(v).includes(query)));
   }
 
   // Chip filters
@@ -126,6 +150,13 @@ function applyFiltersAndRender() {
   // Show/hide clear button
   const hasFilters = activeChips.size > 0 || activeTagFilters.size > 0 || projectId !== 'all' || query;
   $('#btn-clear-filters').classList.toggle('hidden', !hasFilters);
+
+  // Bulk actions only ever apply to rows the user can see
+  const visible = new Set(filtered.map(refOf));
+  for (const ref of [...selectedRefs]) {
+    if (!visible.has(ref)) selectedRefs.delete(ref);
+  }
+  updateBulkBar();
 
   renderCitations(filtered);
 }
@@ -166,15 +197,29 @@ const RENDER_BATCH = 50; // render 50 at a time for performance
 let currentRenderList = [];
 let renderOffset = 0;
 
+function showMoreButton() {
+  const remaining = currentRenderList.length - renderOffset;
+  return `
+      <button id="btn-show-more" class="w-full px-4 py-3 text-center text-xs text-saffron-700 dark:text-saffron-400 font-medium hover:bg-saffron-50 dark:hover:bg-saffron-900/10 transition-colors">
+        Show ${Math.min(RENDER_BATCH, remaining)} more (${remaining} remaining)
+      </button>`;
+}
+
+function destroyPreviewPickers() {
+  for (const picker of previewPickers.values()) picker.destroy?.();
+  previewPickers.clear();
+}
+
 function renderCitations(citations) {
   const list = $('#citation-list');
   currentRenderList = citations;
   renderOffset = 0;
+  destroyPreviewPickers(); // their rows are about to be replaced
 
   if (citations.length === 0) {
     const hasFilters = activeChips.size > 0 || $('#lib-project-filter').value !== 'all' || $('#search').value;
     list.innerHTML = `
-      <div class="px-4 py-8 text-center text-zinc-400">
+      <div class="px-4 py-8 text-center text-zinc-500 dark:text-zinc-400">
         <p>${hasFilters ? 'No citations match your filters.' : 'No citations yet.'}</p>
         <p class="text-xs mt-1">${hasFilters ? 'Try clearing some filters.' : 'Click the Ibid icon on any page to start citing.'}</p>
       </div>`;
@@ -183,329 +228,273 @@ function renderCitations(citations) {
 
   const toRender = citations.slice(0, RENDER_BATCH);
   renderOffset = toRender.length;
-
   list.innerHTML = toRender.map(renderCitationRow).join('');
-
-  // Show more button if needed
-  if (citations.length > RENDER_BATCH) {
-    list.insertAdjacentHTML('beforeend', `
-      <button id="btn-show-more" class="w-full px-4 py-3 text-center text-xs text-saffron-600 dark:text-saffron-400 font-medium hover:bg-saffron-50 dark:hover:bg-saffron-900/10 transition-colors">
-        Show ${Math.min(RENDER_BATCH, citations.length - RENDER_BATCH)} more (${citations.length - RENDER_BATCH} remaining)
-      </button>
-    `);
-    $('#btn-show-more').addEventListener('click', showMoreCitations);
-  }
-
-  bindCitationEvents();
+  if (renderOffset < citations.length) list.insertAdjacentHTML('beforeend', showMoreButton());
 }
 
 function showMoreCitations() {
   const list = $('#citation-list');
-  // Remove show more button
-  const btn = $('#btn-show-more');
-  if (btn) btn.remove();
+  $('#btn-show-more')?.remove();
 
   const next = currentRenderList.slice(renderOffset, renderOffset + RENDER_BATCH);
   renderOffset += next.length;
-
   list.insertAdjacentHTML('beforeend', next.map(renderCitationRow).join(''));
+  if (renderOffset < currentRenderList.length) list.insertAdjacentHTML('beforeend', showMoreButton());
+}
 
-  // Show more again if still more
-  if (renderOffset < currentRenderList.length) {
-    list.insertAdjacentHTML('beforeend', `
-      <button id="btn-show-more" class="w-full px-4 py-3 text-center text-xs text-saffron-600 dark:text-saffron-400 font-medium hover:bg-saffron-50 dark:hover:bg-saffron-900/10 transition-colors">
-        Show ${Math.min(RENDER_BATCH, currentRenderList.length - renderOffset)} more (${currentRenderList.length - renderOffset} remaining)
-      </button>
-    `);
-    $('#btn-show-more').addEventListener('click', showMoreCitations);
+function esc(value) {
+  return IbidUtils.escapeHtml(value);
+}
+
+/**
+ * Change the library: `change` gets the latest saved list and returns the new one (or null
+ * to save nothing). Another Ibid page can't save in between. Tells the user if the save
+ * failed, then rethrows so callers stop. Returns the saved list, or null.
+ */
+async function changeLibrary(change, options) {
+  let next;
+  try {
+    next = await IbidUtils.updateCitations(change, options);
+  } catch (err) {
+    await ibidAlert(err.message, 'error');
+    throw err;
   }
-
-  bindCitationEvents();
+  if (next) {
+    setCitations(next);
+    applyFiltersAndRender();
+  }
+  return next;
 }
 
 function renderCitationRow(item) {
-      const authors = (item.author || [])
-        .map((a) => a.family || a.literal || '')
+      const ref = esc(refOf(item));
+      const authors = (Array.isArray(item.author) ? item.author : [])
+        .map((a) => a?.family || a?.literal || '')
         .filter(Boolean)
         .join(', ');
       const year = item.issued?.['date-parts']?.[0]?.[0] || '';
-      const typeLabel = (item.type || 'webpage').replace(/-/g, ' ');
-      const isSelected = selectedIds.has(item.id);
+      const typeLabel = String(item.type || 'webpage').replace(/[-_]/g, ' ');
+      const isSelected = selectedRefs.has(refOf(item));
       const isStarred = item._starred;
 
       return `
-        <div class="citation-row" data-id="${item.id}">
+        <div class="citation-row" data-ref="${ref}">
           <div class="px-3 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer transition-colors ${isSelected ? 'bg-saffron-50 dark:bg-saffron-900/10' : ''}">
             <div class="flex items-start gap-2">
-              <input type="checkbox" class="cite-select mt-1 rounded text-saffron-500 focus:ring-saffron-500 shrink-0" data-id="${item.id}" ${isSelected ? 'checked' : ''}>
-              <div class="min-w-0 flex-1 btn-preview-toggle" data-id="${item.id}">
+              <input type="checkbox" class="cite-select mt-1 rounded text-saffron-700 dark:text-saffron-400 focus:ring-saffron-500 shrink-0" data-ref="${ref}" ${isSelected ? 'checked' : ''}>
+              <div class="min-w-0 flex-1 btn-preview-toggle" data-ref="${ref}">
                 <div class="flex items-center gap-1.5">
-                  <span class="text-[9px] px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 uppercase shrink-0">${typeLabel}</span>
-                  <p class="font-medium text-sm truncate">${item.title || 'Untitled'}</p>
+                  <span class="text-[9px] px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 uppercase shrink-0">${esc(typeLabel)}</span>
+                  <p class="font-medium text-sm truncate">${esc(item.title || 'Untitled')}</p>
                 </div>
-                <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">${authors}${authors && year ? ' (' + year + ')' : year}</p>
-                ${(item._tags && item._tags.length) ? `<div class="flex gap-0.5 mt-0.5 flex-wrap">${getCitationTags(item)}</div>` : ''}
+                <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">${esc(authors)}${esc(authors && year ? ' (' + year + ')' : year)}</p>
+                ${(Array.isArray(item._tags) && item._tags.length) ? `<div class="flex gap-0.5 mt-0.5 flex-wrap">${getCitationTags(item)}</div>` : ''}
               </div>
               <div class="flex items-center gap-0.5 shrink-0">
-                ${(item.URL || item.DOI || item._sourceUrl) ? `<button class="btn-visit-source p-1 rounded text-zinc-300 dark:text-zinc-600 hover:text-blue-500 transition-colors" data-url="${item.URL || (item.DOI ? 'https://doi.org/' + item.DOI : '') || item._sourceUrl}" title="Visit source">
+                ${IbidUtils.visitUrl(item) ? `<button class="btn-visit-source p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-blue-500 transition-colors" data-url="${esc(IbidUtils.visitUrl(item))}" title="Visit source">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                 </button>` : ''}
-                <button class="btn-edit-cite p-1 rounded text-zinc-300 dark:text-zinc-600 hover:text-saffron-500 transition-colors" data-id="${item.id}" title="Edit">
+                <button class="btn-edit-cite p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-saffron-500 transition-colors" data-ref="${ref}" title="Edit">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                 </button>
-              <button class="btn-star p-1 rounded transition-colors ${isStarred ? 'text-saffron-500' : 'text-zinc-300 dark:text-zinc-600 hover:text-saffron-400'}" data-id="${item.id}" title="${isStarred ? 'Unstar' : 'Star'}">
+              <button class="btn-star p-1 rounded transition-colors ${isStarred ? 'text-saffron-700 dark:text-saffron-400' : 'text-zinc-500 dark:text-zinc-400 hover:text-saffron-600 dark:hover:text-saffron-400'}" data-ref="${ref}" title="${isStarred ? 'Unstar' : 'Star'}" aria-pressed="${isStarred}">
                 <svg class="w-4 h-4" fill="${isStarred ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"/></svg>
               </button>
-              <button class="btn-delete p-1 rounded text-zinc-300 dark:text-zinc-600 hover:text-red-500 transition-colors" data-id="${item.id}" title="Delete">
+              <button class="btn-delete p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-red-500 transition-colors" data-ref="${ref}" title="Delete">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12"/></svg>
               </button>
             </div>
           </div>
           </div>
           <!-- Inline preview (hidden, toggles on click) -->
-          <div class="cite-preview hidden bg-zinc-50 dark:bg-zinc-800/50 px-3 py-2 border-t border-zinc-100 dark:border-zinc-800" data-preview-id="${item.id}">
+          <div class="cite-preview hidden bg-zinc-50 dark:bg-zinc-800/50 px-3 py-2 border-t border-zinc-100 dark:border-zinc-800" data-ref="${ref}">
             <div class="flex items-center gap-2 mb-1.5">
-              <div class="preview-style-picker shrink-0" data-id="${item.id}" style="min-width:140px;max-width:180px"></div>
-              <span class="text-[9px] text-zinc-400 flex-1">Preview</span>
-              <button class="preview-copy-bib text-[9px] text-saffron-600 dark:text-saffron-400 hover:text-saffron-800 font-medium" data-id="${item.id}">Copy Bib</button>
+              <div class="preview-style-picker shrink-0" style="min-width:140px;max-width:180px"></div>
+              <span class="text-[9px] text-zinc-500 dark:text-zinc-400 flex-1">Preview</span>
+              <button class="preview-copy-bib text-[9px] text-saffron-700 dark:text-saffron-400 hover:text-saffron-800 font-medium" data-ref="${ref}">Copy Bib</button>
             </div>
-            <div class="preview-bib-output text-[11px] leading-relaxed text-zinc-700 dark:text-zinc-300 mb-1.5 pb-1.5 border-b border-zinc-200 dark:border-zinc-700 select-all"><span class="text-zinc-400 italic">Loading preview...</span></div>
+            <div class="preview-bib-output text-[11px] leading-relaxed text-zinc-700 dark:text-zinc-300 mb-1.5 pb-1.5 border-b border-zinc-200 dark:border-zinc-700 select-all"><span class="text-zinc-500 dark:text-zinc-400 italic">Loading preview...</span></div>
             <div class="flex items-center gap-1.5">
-              <span class="text-[8px] text-zinc-400 uppercase tracking-wider shrink-0">In-text</span>
+              <span class="text-[8px] text-zinc-500 dark:text-zinc-400 uppercase tracking-wider shrink-0">In-text</span>
               <div class="inline-flex rounded overflow-hidden border border-zinc-200 dark:border-zinc-600 shrink-0">
-                <button class="preview-pn-btn text-[8px] px-1.5 py-0.5 bg-saffron-500 text-white" data-id="${item.id}" data-mode="parenthetical">P</button>
-                <button class="preview-pn-btn text-[8px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300" data-id="${item.id}" data-mode="narrative">N</button>
+                <button class="preview-pn-btn text-[8px] px-1.5 py-0.5 bg-saffron-500 text-zinc-900" data-ref="${ref}" data-mode="parenthetical">P</button>
+                <button class="preview-pn-btn text-[8px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300" data-ref="${ref}" data-mode="narrative">N</button>
               </div>
-              <div class="preview-intext-output text-[11px] text-zinc-500 dark:text-zinc-400 select-all flex-1"><span class="text-zinc-400 italic">...</span></div>
-              <button class="preview-copy-intext text-[8px] px-2 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-600 dark:text-saffron-400 hover:bg-saffron-200 dark:hover:bg-saffron-900/50 font-medium shrink-0 transition-colors" data-id="${item.id}">Copy</button>
+              <div class="preview-intext-output text-[11px] text-zinc-500 dark:text-zinc-400 select-all flex-1"><span class="text-zinc-500 dark:text-zinc-400 italic">...</span></div>
+              <button class="preview-copy-intext text-[8px] px-2 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 hover:bg-saffron-200 dark:hover:bg-saffron-900/50 font-medium shrink-0 transition-colors" data-ref="${ref}">Copy</button>
             </div>
           </div>
         </div>`;
 }
 
-function bindCitationEvents() {
-  // Star toggle
-  for (const btn of $$('.btn-star')) {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.id;
-      const item = allCitations.find((c) => c.id === id);
-      if (item) {
-        item._starred = !item._starred;
-        await chrome.storage.local.set({ citations: allCitations });
-        applyFiltersAndRender();
-      }
-    });
-  }
+// ---------------------------------------------------------------------------
+// Row actions. One listener on the list handles every row, including rows added
+// later by "Show more", so no row ever has two handlers.
+// ---------------------------------------------------------------------------
 
-  // Copy formatted citation
-  for (const btn of $$('.btn-copy-cite')) {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.id;
-      const item = allCitations.find((c) => c.id === id);
-      if (!item) return;
-
-      const formatted = await CitationFormatter.formatBib(item, 'apa7') || CitationFormatter.formatBibSync(item, 'apa');
-      try {
-        await navigator.clipboard.writeText(formatted);
-        // Flash the button
-        btn.innerHTML = '<svg class="w-3.5 h-3.5 text-emerald-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>';
-        setTimeout(() => {
-          btn.innerHTML = '<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>';
-        }, 1500);
-      } catch {}
-    });
-  }
-
-  // Delete
-  for (const btn of $$('.btn-delete')) {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.id;
-      const { citations = [] } = await chrome.storage.local.get(['citations']);
-      const item = citations.find(c => c.id === id);
-      const title = item?.title || 'this citation';
-
-      const confirmed = await ibidConfirm(
-        'Delete Citation',
-        `Delete "${title.length > 60 ? title.substring(0, 60) + '...' : title}"?`,
-        { confirmText: 'Delete', danger: true }
-      );
-      if (!confirmed) return;
-
-      const updated = citations.filter((c) => c.id !== id);
-      selectedIds.delete(id);
-      await chrome.storage.local.set({ citations: updated });
-      renderCitations(updated);
-      updateBulkBar();
-    });
-  }
-
-  // Select checkbox
-  for (const cb of $$('.cite-select')) {
-    cb.addEventListener('change', (e) => {
-      e.stopPropagation();
-      if (cb.checked) {
-        selectedIds.add(cb.dataset.id);
-      } else {
-        selectedIds.delete(cb.dataset.id);
-      }
-      updateBulkBar();
-    });
-  }
-
-  // Click row to toggle inline preview
-  for (const el of $$('.btn-preview-toggle')) {
-    el.addEventListener('click', () => {
-      const id = el.dataset.id;
-      const preview = $(`[data-preview-id="${id}"]`);
-      if (preview) {
-        // Close all other previews
-        for (const p of $$('.cite-preview')) {
-          if (p !== preview) p.classList.add('hidden');
-        }
-        const wasHidden = preview.classList.contains('hidden');
-        preview.classList.toggle('hidden');
-
-        // First open: render via WASM (replaces placeholder)
-        if (wasHidden && !preview.dataset.rendered) {
-          preview.dataset.rendered = '1';
-          const item = allCitations.find(c => c.id === id);
-          if (item) {
-            const bibEl = preview.querySelector('.preview-bib-output');
-            const intextEl = preview.querySelector('.preview-intext-output');
-            // Get current style from picker or default
-            const picker = previewPickers.get(id);
-            const styleId = picker?.getValue?.() || 'apa7';
-            CitationFormatter.formatBib(item, styleId, { html: true }).then(bib => {
-              if (bibEl) bibEl.innerHTML = bib;
-            });
-            CitationFormatter.formatIntext(item, styleId, false).then(intext => {
-              if (intextEl) intextEl.textContent = intext;
-            });
-          }
-        }
-      }
-    });
-  }
-
-  // Visit source link
-  for (const btn of $$('.btn-visit-source')) {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const url = btn.dataset.url;
-      if (url) chrome.tabs.create({ url });
-    });
-  }
-
-  // Edit button opens edit panel
-  for (const btn of $$('.btn-edit-cite')) {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openEditPanel(btn.dataset.id);
-    });
-  }
-
-  // Clean up old picker instances
-  for (const [id, picker] of previewPickers) { picker.destroy(); }
-  previewPickers.clear();
-
-  // Initialize searchable style pickers for each inline preview
-  for (const container of $$('.preview-style-picker')) {
-    const citeId = container.dataset.id;
-    CitationFormatter.createStylePicker(container, {
-      selectedId: 'apa',
-      async onSelect(styleId) {
-        const item = allCitations.find(c => c.id === citeId);
-        if (!item) return;
-        const preview = $(`[data-preview-id="${citeId}"]`);
-        if (preview) {
-          // Bib: use WASM (hayagriva) for accurate rendering
-          const bib = await CitationFormatter.formatBib(item, styleId);
-          preview.querySelector('.preview-bib-output').textContent = bib;
-          // In-text: respect P/N toggle
-          const narrativeBtn = preview.querySelector('.preview-pn-btn[data-mode="narrative"]');
-          const isNarrative = narrativeBtn?.classList.contains('bg-saffron-500');
-          const intext = await CitationFormatter.formatIntext(item, styleId, isNarrative);
-          preview.querySelector('.preview-intext-output').textContent = intext;
-        }
-      },
-    }).then(picker => previewPickers.set(citeId, picker));
-  }
-
-  // Preview copy buttons
-  for (const btn of $$('.preview-copy-bib')) {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.id;
-      const item = allCitations.find(c => c.id === id);
-      const style = previewPickers.get(id)?.getSelectedId() || 'apa';
-      if (item) {
-        const copyFormat = $('#sp-pref-copy-format')?.value || 'text';
-        if (copyFormat === 'rich') {
-          const html = await CitationFormatter.formatBib(item, style, { html: true });
-          const text = await CitationFormatter.formatBib(item, style);
-          try {
-            await navigator.clipboard.write([new ClipboardItem({
-              'text/plain': new Blob([text], { type: 'text/plain' }),
-              'text/html': new Blob([html], { type: 'text/html' }),
-            })]);
-          } catch { await navigator.clipboard.writeText(text); }
-        } else {
-          const text = await CitationFormatter.formatBib(item, style);
-          await navigator.clipboard.writeText(text);
-        }
-        btn.textContent = 'Copied!';
-        setTimeout(() => btn.textContent = 'Copy Bib', 1500);
-      }
-    });
-  }
-  for (const btn of $$('.preview-copy-intext')) {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.id;
-      const item = allCitations.find(c => c.id === id);
-      const style = previewPickers.get(id)?.getSelectedId() || 'apa';
-      if (item) {
-        // Check if narrative mode is active for this preview
-        const narrativeBtn = $(`[data-preview-id="${id}"] .preview-pn-btn[data-mode="narrative"]`);
-        const isNarrative = narrativeBtn?.classList.contains('bg-saffron-500');
-        const text = await CitationFormatter.formatIntext(item, style, isNarrative) || CitationFormatter.formatIntextSync(item, style, isNarrative);
-        await navigator.clipboard.writeText(text);
-        btn.textContent = 'Copied!';
-        setTimeout(() => btn.textContent = 'Copy In-text', 1500);
-      }
-    });
-  }
-
-  // P/N toggle for inline preview in-text
-  for (const btn of $$('.preview-pn-btn')) {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.id;
-      const mode = btn.dataset.mode;
-      const item = allCitations.find(c => c.id === id);
-      const style = previewPickers.get(id)?.getSelectedId() || 'apa';
-      if (!item) return;
-
-      // Toggle button styles
-      const preview = $(`[data-preview-id="${id}"]`);
-      if (preview) {
-        for (const b of preview.querySelectorAll('.preview-pn-btn')) {
-          if (b.dataset.mode === mode) {
-            b.setAttribute('class', 'preview-pn-btn text-[8px] px-1.5 py-0.5 bg-saffron-500 text-white');
-          } else {
-            b.setAttribute('class', 'preview-pn-btn text-[8px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
-          }
-        }
-        // Re-render in-text: async for parenthetical (WASM), sync for narrative (JS)
-        const intext = await CitationFormatter.formatIntext(item, style, mode === 'narrative');
-        preview.querySelector('.preview-intext-output').textContent = intext;
-      }
-    });
-  }
+function previewOf(ref) {
+  return $(`.cite-preview[data-ref="${CSS.escape(ref)}"]`);
 }
+
+function isNarrative(preview) {
+  return !!preview?.querySelector('.preview-pn-btn[data-mode="narrative"]')?.classList.contains('bg-saffron-500');
+}
+
+/** The style a preview starts with: the entry's project style, else the default style. */
+async function startingStyleFor(item) {
+  const { defaultStyle, projects = [] } = await chrome.storage.local.get(['defaultStyle', 'projects']);
+  const projectId = (Array.isArray(item?._projectIds) && item._projectIds[0]) || item?._project;
+  const project = projects.find((p) => p.id === projectId);
+  return IbidUtils.canonicalStyleId(project?.defaultStyle || defaultStyle || 'apa');
+}
+
+async function renderPreview(preview, item, styleId) {
+  const bib = await CitationFormatter.formatBib(item, styleId, { html: true });
+  const bibEl = preview.querySelector('.preview-bib-output');
+  if (bibEl) bibEl.innerHTML = IbidUtils.sanitizeRichText(bib);
+  const intext = await CitationFormatter.formatIntext(item, styleId, isNarrative(preview));
+  const intextEl = preview.querySelector('.preview-intext-output');
+  if (intextEl) intextEl.textContent = intext;
+}
+
+async function openPreview(ref) {
+  const preview = previewOf(ref);
+  if (!preview) return;
+  for (const p of $$('.cite-preview')) {
+    if (p !== preview) p.classList.add('hidden');
+  }
+  const wasHidden = preview.classList.contains('hidden');
+  preview.classList.toggle('hidden');
+  if (!wasHidden || preview.dataset.rendered) return;
+
+  // First open: create the style picker and render with the entry's style
+  preview.dataset.rendered = '1';
+  const item = itemByRef(ref);
+  if (!item) return;
+  const styleId = await startingStyleFor(item);
+  const container = preview.querySelector('.preview-style-picker');
+  CitationFormatter.createStylePicker(container, {
+    selectedId: styleId,
+    async onSelect(newStyle) {
+      const current = itemByRef(ref);
+      if (current) await renderPreview(preview, current, newStyle);
+    },
+  }).then((picker) => {
+    if (container.isConnected) previewPickers.set(ref, picker);
+    else picker.destroy?.(); // the list was re-rendered meanwhile
+  });
+  await renderPreview(preview, item, styleId);
+}
+
+function previewStyle(ref) {
+  return previewPickers.get(ref)?.getSelectedId?.() || 'apa';
+}
+
+async function toggleStar(ref) {
+  await changeLibrary((list) => {
+    const i = IbidUtils.indexOfRef(list, ref);
+    if (i < 0) return null;
+    list[i] = { ...list[i], _starred: !list[i]._starred };
+    return list;
+  });
+}
+
+async function deleteRow(ref) {
+  const item = itemByRef(ref);
+  const title = String(item?.title || 'this citation');
+  const confirmed = await ibidConfirm(
+    'Delete Citation',
+    `Delete "${title.length > 60 ? title.substring(0, 60) + '...' : title}"?`,
+    { confirmText: 'Delete', danger: true }
+  );
+  if (!confirmed) return;
+
+  // The library is read again: it may have changed while the dialog was open
+  selectedRefs.clear(); // positions of same-ID entries shift after a delete
+  await changeLibrary((list) => {
+    const i = IbidUtils.indexOfRef(list, ref);
+    return i < 0 ? null : IbidUtils.removeIndices(list, [i]);
+  });
+}
+
+async function copyPreviewBib(btn, ref) {
+  const item = itemByRef(ref);
+  if (!item) return;
+  const style = previewStyle(ref);
+  const copyFormat = $('#sp-pref-copy-format')?.value || 'text';
+  if (copyFormat === 'rich') {
+    const html = await CitationFormatter.formatBib(item, style, { html: true });
+    const text = await CitationFormatter.formatBib(item, style);
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+        'text/html': new Blob([html], { type: 'text/html' }),
+      })]);
+    } catch { await navigator.clipboard.writeText(text); }
+  } else {
+    await navigator.clipboard.writeText(await CitationFormatter.formatBib(item, style));
+  }
+  btn.textContent = 'Copied!';
+  setTimeout(() => { btn.textContent = 'Copy Bib'; }, 1500);
+}
+
+async function copyPreviewIntext(btn, ref) {
+  const item = itemByRef(ref);
+  if (!item) return;
+  const style = previewStyle(ref);
+  const narrative = isNarrative(previewOf(ref));
+  const text = await CitationFormatter.formatIntext(item, style, narrative) || CitationFormatter.formatIntextSync(item, style, narrative);
+  await navigator.clipboard.writeText(text);
+  btn.textContent = 'Copied!';
+  setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+}
+
+async function setPreviewMode(ref, mode) {
+  const item = itemByRef(ref);
+  const preview = previewOf(ref);
+  if (!item || !preview) return;
+  for (const b of preview.querySelectorAll('.preview-pn-btn')) {
+    b.setAttribute('class', b.dataset.mode === mode
+      ? 'preview-pn-btn text-[8px] px-1.5 py-0.5 bg-saffron-500 text-zinc-900'
+      : 'preview-pn-btn text-[8px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+  }
+  const intext = await CitationFormatter.formatIntext(item, previewStyle(ref), mode === 'narrative');
+  preview.querySelector('.preview-intext-output').textContent = intext;
+}
+
+$('#citation-list').addEventListener('click', (e) => {
+  const target = e.target instanceof Element ? e.target : null;
+  if (!target) return;
+  if (target.closest('#btn-show-more')) { showMoreCitations(); return; }
+  if (target.closest('.cite-select')) return; // handled by the change listener
+  if (target.closest('.preview-style-picker')) return; // the picker handles its own clicks
+
+  const visit = target.closest('.btn-visit-source');
+  if (visit) {
+    const url = IbidUtils.safeHttpUrl(visit.dataset.url);
+    if (url) chrome.tabs.create({ url });
+    return;
+  }
+
+  const btn = target.closest('[data-ref]');
+  if (!btn) return;
+  const ref = btn.dataset.ref;
+  if (btn.classList.contains('btn-star')) toggleStar(ref);
+  else if (btn.classList.contains('btn-delete')) deleteRow(ref);
+  else if (btn.classList.contains('btn-edit-cite')) openEditPanel(ref);
+  else if (btn.classList.contains('preview-copy-bib')) copyPreviewBib(btn, ref);
+  else if (btn.classList.contains('preview-copy-intext')) copyPreviewIntext(btn, ref);
+  else if (btn.classList.contains('preview-pn-btn')) setPreviewMode(ref, btn.dataset.mode);
+  else if (btn.classList.contains('btn-preview-toggle')) openPreview(ref);
+});
+
+$('#citation-list').addEventListener('change', (e) => {
+  const cb = e.target instanceof Element ? e.target.closest('.cite-select') : null;
+  if (!cb) return;
+  if (cb.checked) selectedRefs.add(cb.dataset.ref);
+  else selectedRefs.delete(cb.dataset.ref);
+  updateBulkBar();
+});
 
 // ---------------------------------------------------------------------------
 // Bulk actions
@@ -513,49 +502,47 @@ function bindCitationEvents() {
 
 function updateBulkBar() {
   const bar = $('#bulk-bar');
-  if (selectedIds.size > 0) {
+  if (selectedRefs.size > 0) {
     bar.classList.remove('hidden');
-    $('#bulk-count').textContent = `${selectedIds.size} selected`;
+    $('#bulk-count').textContent = `${selectedRefs.size} selected`;
   } else {
     bar.classList.add('hidden');
   }
 }
 
-$('#bulk-star').addEventListener('click', async () => {
-  const { citations = [] } = await chrome.storage.local.get(['citations']);
-  for (const c of citations) {
-    if (selectedIds.has(c.id)) c._starred = true;
-  }
-  await chrome.storage.local.set({ citations });
-  renderCitations(citations);
-});
+/** Positions of the selected entries in a freshly read library. */
+function selectedIndices(list) {
+  return [...selectedRefs].map((ref) => IbidUtils.indexOfRef(list, ref)).filter((i) => i >= 0);
+}
 
-$('#bulk-unstar').addEventListener('click', async () => {
-  const { citations = [] } = await chrome.storage.local.get(['citations']);
-  for (const c of citations) {
-    if (selectedIds.has(c.id)) c._starred = false;
-  }
-  await chrome.storage.local.set({ citations });
-  renderCitations(citations);
-});
+async function bulkStar(starred) {
+  await changeLibrary((list) => {
+    for (const i of selectedIndices(list)) list[i] = { ...list[i], _starred: starred };
+    return list;
+  });
+}
+
+$('#bulk-star').addEventListener('click', () => bulkStar(true));
+$('#bulk-unstar').addEventListener('click', () => bulkStar(false));
 
 $('#bulk-delete').addEventListener('click', async () => {
+  const count = selectedRefs.size;
   const ok = await ibidConfirm(
-    `Delete ${selectedIds.size} citation${selectedIds.size > 1 ? 's' : ''}?`,
-    'This cannot be undone.',
+    `Delete ${count} citation${count > 1 ? 's' : ''}?`,
+    'A copy of your library is kept first. You can put it back from Settings, under Automatic backups.',
     { confirmText: 'Delete', danger: true }
   );
   if (!ok) return;
-  const { citations = [] } = await chrome.storage.local.get(['citations']);
-  const updated = citations.filter((c) => !selectedIds.has(c.id));
-  selectedIds.clear();
-  await chrome.storage.local.set({ citations: updated });
-  renderCitations(updated);
-  updateBulkBar();
+  const refs = new Set(selectedRefs);
+  selectedRefs.clear();
+  await changeLibrary((list) => {
+    const indices = [...refs].map((ref) => IbidUtils.indexOfRef(list, ref)).filter((i) => i >= 0);
+    return indices.length ? IbidUtils.removeIndices(list, indices) : null;
+  }, { snapshotReason: `Before deleting ${count} citation${count > 1 ? 's' : ''}` });
 });
 
 $('#bulk-cancel').addEventListener('click', () => {
-  selectedIds.clear();
+  selectedRefs.clear();
   updateBulkBar();
   loadCitations();
 });
@@ -564,70 +551,84 @@ $('#bulk-cancel').addEventListener('click', () => {
 // Inline edit panel
 // ---------------------------------------------------------------------------
 
-async function openEditPanel(id) {
-  const { citations = [] } = await chrome.storage.local.get(['citations']);
-  const item = citations.find((c) => c.id === id);
+let editRef = null; // the entry being edited
+let editInitial = null; // the form as it was opened, to tell which fields the user changed
+
+const EDIT_INPUTS = {
+  title: '#edit-title', authors: '#edit-authors', date: '#edit-date', type: '#edit-type',
+  container: '#edit-container', volume: '#edit-volume', issue: '#edit-issue', pages: '#edit-pages',
+  identifier: '#edit-doi', tags: '#edit-tags', notes: '#edit-notes', project: '#edit-project',
+};
+
+function readEditForm() {
+  const values = {};
+  for (const [key, sel] of Object.entries(EDIT_INPUTS)) values[key] = $(sel).value;
+  return values;
+}
+
+/** Fill a type list with every source type, plus the entry's own type if it isn't one of them. */
+function fillTypeSelect(select, currentType) {
+  select.innerHTML = IbidUtils.SOURCE_TYPES
+    .map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join('');
+  if (currentType && !IbidUtils.SOURCE_TYPES.some(([value]) => value === currentType)) {
+    select.insertAdjacentHTML('beforeend', `<option value="${esc(currentType)}">${esc(String(currentType).replace(/[-_]/g, ' '))}</option>`);
+  }
+}
+
+async function openEditPanel(ref) {
+  const { citations, index } = await readWithRef(ref);
+  const item = citations[index];
   if (!item) return;
+  editRef = ref;
 
-  $('#edit-id').value = id;
-  $('#edit-title').value = item.title || '';
-  $('#edit-authors').value = (item.author || [])
-    .map((a) => {
-      if (a.literal) return a.literal;
-      if (a.family && a.given) return `${a.family}, ${a.given}`;
-      return a.family || '';
-    })
-    .filter(Boolean)
-    .join('; ');
-  $('#edit-date').value = item.issued?.['date-parts']?.[0]?.join('-') || '';
-  $('#edit-type').value = item.type || 'webpage';
-  $('#edit-container').value = item['container-title'] || '';
-  $('#edit-volume').value = item.volume?.toString() || '';
-  $('#edit-issue').value = item.issue?.toString() || '';
-  $('#edit-pages').value = item.page || '';
-  $('#edit-doi').value = item.DOI || item.URL || '';
-  $('#edit-tags').value = (item._tags || []).join(', ');
-  $('#edit-notes').value = item._notes || '';
+  const values = IbidUtils.editFormValues(item);
+  fillTypeSelect($('#edit-type'), values.type);
 
-  // Populate project selector
+  // Project list, including a project the entry still names but that no longer exists
   const editProjSel = $('#edit-project');
   const { projects: editProjects = [] } = await chrome.storage.local.get(['projects']);
   editProjSel.innerHTML = '<option value="default">My Bibliography</option>';
   for (const p of editProjects) {
     if (p.id === 'default') continue;
-    editProjSel.innerHTML += `<option value="${p.id}">${p.name}</option>`;
+    editProjSel.insertAdjacentHTML('beforeend', `<option value="${esc(p.id)}">${esc(p.name)}</option>`);
   }
-  editProjSel.value = item._projectIds?.[0] || item._project || 'default';
+  if (![...editProjSel.options].some((o) => o.value === values.project)) {
+    editProjSel.insertAdjacentHTML('beforeend', `<option value="${esc(values.project)}">(removed project)</option>`);
+  }
+
+  for (const [key, sel] of Object.entries(EDIT_INPUTS)) $(sel).value = values[key];
+  editInitial = readEditForm(); // as the browser shows it, so untouched fields compare equal
 
   // Quotes
-  const quotes = item._quotes || [];
+  const quotes = Array.isArray(item._quotes) ? item._quotes : [];
   const quotesSection = $('#edit-quotes-section');
   const quotesList = $('#edit-quotes-list');
   if (quotes.length > 0) {
     quotesSection.classList.remove('hidden');
-    quotesList.innerHTML = quotes.map((q, i) => `
+    quotesList.innerHTML = quotes.map((q, i) => {
+      const text = String(q?.text ?? q ?? '');
+      return `
       <div class="px-2 py-1.5 rounded bg-zinc-50 dark:bg-zinc-800 text-xs border-l-2 border-saffron-400 flex items-start justify-between gap-1">
         <div class="min-w-0">
-          <p class="italic text-zinc-600 dark:text-zinc-300">"${q.text.length > 100 ? q.text.slice(0, 100) + '...' : q.text}"</p>
-          <p class="text-[9px] text-zinc-400 mt-0.5">${q.timestamp ? new Date(q.timestamp).toLocaleDateString() : ''}</p>
+          <p class="italic text-zinc-600 dark:text-zinc-300">"${esc(text.length > 100 ? text.slice(0, 100) + '...' : text)}"</p>
+          <p class="text-[9px] text-zinc-500 dark:text-zinc-400 mt-0.5">${q?.timestamp ? new Date(q.timestamp).toLocaleDateString() : ''}</p>
         </div>
-        <button class="btn-delete-quote shrink-0 text-zinc-400 hover:text-red-500" data-index="${i}">
+        <button class="btn-delete-quote shrink-0 text-zinc-500 dark:text-zinc-400 hover:text-red-500" data-index="${i}" aria-label="Delete quote">
           <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
-      </div>
-    `).join('');
+      </div>`;
+    }).join('');
 
-    // Bind quote delete
     for (const btn of quotesList.querySelectorAll('.btn-delete-quote')) {
       btn.addEventListener('click', async () => {
-        const idx = parseInt(btn.dataset.index);
-        const { citations = [] } = await chrome.storage.local.get(['citations']);
-        const ci = citations.find(c => c.id === id);
-        if (ci?._quotes) {
-          ci._quotes.splice(idx, 1);
-          await chrome.storage.local.set({ citations });
-          openEditPanel(id); // refresh
-        }
+        const qi = parseInt(btn.dataset.index, 10);
+        await changeLibrary((list) => {
+          const i = IbidUtils.indexOfRef(list, ref);
+          if (i < 0 || !Array.isArray(list[i]._quotes)) return null;
+          list[i] = { ...list[i], _quotes: list[i]._quotes.filter((_, j) => j !== qi) };
+          return list;
+        });
+        openEditPanel(ref); // refresh
       });
     }
   } else {
@@ -652,96 +653,47 @@ $('#edit-panel').addEventListener('click', (e) => {
 });
 
 $('#edit-save').addEventListener('click', async () => {
-  const id = $('#edit-id').value;
-  const { citations = [] } = await chrome.storage.local.get(['citations']);
-  const item = citations.find((c) => c.id === id);
-  if (!item) return;
-
-  item.title = $('#edit-title').value || undefined;
-  item.type = $('#edit-type').value;
-  item['container-title'] = $('#edit-container').value || undefined;
-  item.page = $('#edit-pages').value || undefined;
-  item._dateModified = new Date().toISOString();
-
-  // Parse authors
-  const authStr = $('#edit-authors').value.trim();
-  if (authStr) {
-    item.author = authStr.split(';').map((part) => {
-      part = part.trim();
-      if (part.includes(',')) {
-        const [family, given] = part.split(',', 2).map((s) => s.trim());
-        return { family, given };
+  if (!editRef || !editInitial) return;
+  const current = readEditForm();
+  const ref = editRef;
+  let found = false;
+  let item = null;
+  let changed = [];
+  await changeLibrary((list) => {
+    const i = IbidUtils.indexOfRef(list, ref);
+    if (i < 0) return null;
+    found = true;
+    ({ item, changed } = IbidUtils.applyEditForm(list[i], editInitial, current));
+    if (!changed.length) return null;
+    list[i] = item;
+    return list;
+  });
+  if (!found) {
+    await ibidAlert('This citation was removed while you were editing it.', 'error');
+    $('#edit-panel').classList.add('hidden');
+    return;
+  }
+  if (changed.length) {
+    // Auto-create tags that don't exist yet
+    if (changed.includes('tags') && Array.isArray(item._tags)) {
+      let tagsChanged = false;
+      for (const t of item._tags) {
+        if (!allTags.find(td => td.name === t)) {
+          allTags.push({ id: crypto.randomUUID(), name: t, color: '#a1a1aa' });
+          tagsChanged = true;
+        }
       }
-      const words = part.split(/\s+/);
-      if (words.length === 1) return { literal: words[0] };
-      const family = words.pop();
-      return { family, given: words.join(' ') };
-    });
-  } else {
-    item.author = undefined;
-  }
-
-  // Parse date
-  const dateStr = $('#edit-date').value.trim();
-  if (dateStr) {
-    const parts = dateStr.split('-').map(Number).filter((n) => !isNaN(n));
-    if (parts.length > 0) {
-      item.issued = { 'date-parts': [parts] };
-    }
-  } else {
-    item.issued = undefined;
-  }
-
-  // Volume/issue
-  item.volume = $('#edit-volume').value || undefined;
-  item.issue = $('#edit-issue').value || undefined;
-
-  // DOI/URL
-  const doiVal = $('#edit-doi').value.trim();
-  if (doiVal.match(/^10\./)) {
-    item.DOI = doiVal;
-    item.URL = `https://doi.org/${doiVal}`;
-  } else if (doiVal) {
-    item.URL = doiVal;
-    item.DOI = undefined;
-  } else {
-    item.DOI = undefined;
-    item.URL = undefined;
-  }
-
-  // Tags
-  const tagsStr = $('#edit-tags').value.trim();
-  item._tags = tagsStr ? [...new Set(tagsStr.split(',').map(t => t.trim()).filter(Boolean))] : undefined;
-
-  // Notes
-  const notesStr = $('#edit-notes').value.trim();
-  item._notes = notesStr || undefined;
-
-  // Auto-create tags that don't exist yet
-  if (item._tags) {
-    let tagsChanged = false;
-    for (const t of item._tags) {
-      if (!allTags.find(td => td.name === t)) {
-        allTags.push({ id: crypto.randomUUID(), name: t, color: '#a1a1aa' });
-        tagsChanged = true;
+      if (tagsChanged) {
+        await chrome.storage.local.set({ tags: allTags });
+        renderTagFilters();
       }
     }
-    if (tagsChanged) {
-      await chrome.storage.local.set({ tags: allTags });
-      renderTagFilters();
-    }
   }
-
-  // Project
-  const editProjVal = $('#edit-project').value;
-  item._projectIds = [editProjVal];
-
-  await chrome.storage.local.set({ citations });
 
   // Show success
   const status = $('#edit-status');
-  status.textContent = 'Saved!';
-  status.setAttribute('class', 'mt-1.5 text-xs rounded px-3 py-1.5 text-center bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400');
+  status.textContent = changed.length ? 'Saved!' : 'No changes';
+  status.setAttribute('class', 'mt-1.5 text-xs rounded px-3 py-1.5 text-center bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-400');
   setTimeout(() => {
     status.classList.add('hidden');
     $('#edit-panel').classList.add('hidden');
@@ -862,17 +814,37 @@ $('#btn-delete-project')?.addEventListener('click', async () => {
     { confirmText: 'Delete', danger: true }
   );
   if (!confirmed) return;
-  for (const c of citations) {
-    if (c._projectIds?.includes(projId)) {
-      c._projectIds = c._projectIds.filter(id => id !== projId);
-      if (c._projectIds.length === 0) c._projectIds = ['default'];
-    }
-    if (c._project === projId) c._project = 'default';
-  }
 
-  // Remove project
-  const updated = projects.filter(p => p.id !== projId);
-  await chrome.storage.local.set({ projects: updated, citations });
+  // Read again, holding the library lock: citations or projects saved while the dialog
+  // was open must not be lost
+  let moved;
+  let updated;
+  try {
+    await IbidUtils.withLibraryLock(async () => {
+      await IbidUtils.takeSnapshot(`Before deleting the project "${proj.name}"`);
+      const fresh = await chrome.storage.local.get(['citations', 'projects']);
+      const latest = Array.isArray(fresh.citations) ? fresh.citations : [];
+      moved = latest.map((c) => {
+        if (!c || typeof c !== 'object') return c;
+        const inIds = Array.isArray(c._projectIds) && c._projectIds.includes(projId);
+        if (!inIds && c._project !== projId) return c;
+        const next = { ...c };
+        if (inIds) {
+          next._projectIds = c._projectIds.filter((id) => id !== projId);
+          if (next._projectIds.length === 0) next._projectIds = ['default'];
+        }
+        if (next._project === projId) next._project = 'default';
+        return next;
+      });
+      const remaining = (Array.isArray(fresh.projects) ? fresh.projects : []).filter(p => p.id !== projId);
+      await chrome.storage.local.set({ projects: remaining, citations: moved });
+      updated = remaining;
+    });
+  } catch (err) {
+    await ibidAlert(`Could not delete the project: ${err.message || err}. Nothing was changed.`, 'error');
+    return;
+  }
+  setCitations(moved);
 
   populateProjectFilter(updated);
   $('#lib-project-filter').value = 'all';
@@ -934,12 +906,12 @@ for (const chip of $$('.lib-chip')) {
     const val = chip.dataset.chip;
     if (activeChips.has(val)) {
       activeChips.delete(val);
-      chip.classList.remove('bg-saffron-100', 'dark:bg-saffron-900/30', 'border-saffron-400', 'text-saffron-600');
-      chip.classList.add('border-zinc-200', 'dark:border-zinc-700', 'text-zinc-400');
+      chip.classList.remove('bg-saffron-100','dark:bg-saffron-900/30','border-saffron-400','text-saffron-700','dark:text-saffron-400');
+      chip.classList.add('border-zinc-200','dark:border-zinc-700','text-zinc-500','dark:text-zinc-400');
     } else {
       activeChips.add(val);
-      chip.classList.add('bg-saffron-100', 'dark:bg-saffron-900/30', 'border-saffron-400', 'text-saffron-600');
-      chip.classList.remove('border-zinc-200', 'dark:border-zinc-700', 'text-zinc-400');
+      chip.classList.add('bg-saffron-100','dark:bg-saffron-900/30','border-saffron-400','text-saffron-700','dark:text-saffron-400');
+      chip.classList.remove('border-zinc-200','dark:border-zinc-700','text-zinc-500','dark:text-zinc-400');
     }
     applyFiltersAndRender();
   });
@@ -950,8 +922,8 @@ $('#btn-clear-filters').addEventListener('click', () => {
   activeChips.clear();
   activeTagFilters.clear();
   for (const chip of $$('.lib-chip')) {
-    chip.classList.remove('bg-saffron-100', 'dark:bg-saffron-900/30', 'border-saffron-400', 'text-saffron-600');
-    chip.classList.add('border-zinc-200', 'dark:border-zinc-700', 'text-zinc-400');
+    chip.classList.remove('bg-saffron-100','dark:bg-saffron-900/30','border-saffron-400','text-saffron-700','dark:text-saffron-400');
+    chip.classList.add('border-zinc-200','dark:border-zinc-700','text-zinc-500','dark:text-zinc-400');
   }
   $('#search').value = '';
   $('#lib-project-filter').value = 'all';
@@ -967,16 +939,16 @@ const dropZone = $('#drop-zone');
 
 dropZone.addEventListener('dragover', (e) => {
   e.preventDefault();
-  dropZone.classList.add('border-saffron-400', 'bg-saffron-50', 'dark:bg-saffron-900/10');
+  dropZone.classList.add('border-saffron-400','bg-saffron-50','dark:bg-saffron-900/10');
 });
 
 dropZone.addEventListener('dragleave', () => {
-  dropZone.classList.remove('border-saffron-400', 'bg-saffron-50', 'dark:bg-saffron-900/10');
+  dropZone.classList.remove('border-saffron-400','bg-saffron-50','dark:bg-saffron-900/10');
 });
 
 dropZone.addEventListener('drop', async (e) => {
   e.preventDefault();
-  dropZone.classList.remove('border-saffron-400', 'bg-saffron-50', 'dark:bg-saffron-900/10');
+  dropZone.classList.remove('border-saffron-400','bg-saffron-50','dark:bg-saffron-900/10');
   for (const file of Array.from(e.dataTransfer.files)) {
     const text = await file.text();
     await parseAndPreview(text, detectFormatFromFilename(file.name));
@@ -1075,13 +1047,13 @@ function renderPreviewList(entries) {
       const year = item.issued?.['date-parts']?.[0]?.[0] || '';
       const typeLabel = (item.type || 'document').replace(/-/g, ' ');
       const doi = item.DOI || item.doi || '';
-      const doiLink = doi ? `<a href="https://doi.org/${doi}" target="_blank" class="text-[9px] text-saffron-500 hover:text-saffron-700 truncate block" title="${doi}">doi:${doi}</a>` : '';
+      const doiLink = doi ? `<a href="https://doi.org/${esc(doi)}" target="_blank" class="text-[9px] text-saffron-700 dark:text-saffron-400 hover:text-saffron-700 truncate block" title="${esc(doi)}">doi:${esc(doi)}</a>` : '';
       return `
         <label class="flex items-start gap-2 px-2 py-2 rounded hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer">
-          <input type="checkbox" class="import-checkbox mt-0.5 rounded text-saffron-500 focus:ring-saffron-500" data-index="${i}" checked>
+          <input type="checkbox" class="import-checkbox mt-0.5 rounded text-saffron-700 dark:text-saffron-400 focus:ring-saffron-500" data-index="${i}" checked>
           <div class="min-w-0 flex-1">
-            <p class="text-sm font-medium truncate">${item.title || 'Untitled'}</p>
-            <p class="text-[10px] text-zinc-500 truncate"><span class="uppercase bg-zinc-100 dark:bg-zinc-800 dark:text-zinc-400 px-1 rounded">${typeLabel}</span> ${authors}${year ? ` (${year})` : ''}</p>
+            <p class="text-sm font-medium truncate">${esc(item.title || 'Untitled')}</p>
+            <p class="text-[10px] text-zinc-500 dark:text-zinc-400 truncate"><span class="uppercase bg-zinc-100 dark:bg-zinc-800 dark:text-zinc-400 px-1 rounded">${esc(typeLabel)}</span> ${esc(authors)}${year ? ` (${esc(year)})` : ''}</p>
             ${doiLink}
           </div>
         </label>`;
@@ -1094,27 +1066,29 @@ async function importSelected() {
   if (indices.length === 0) { showImportStatus('error', 'No entries selected.'); return; }
 
   const importProjectId = $('#import-project')?.value || 'default';
+
   const toImport = indices.map((i) => ({
     ...parsedEntries[i],
-    id: parsedEntries[i].id || crypto.randomUUID(),
     _dateAdded: new Date().toISOString(),
     _importSource: 'import',
     _projectIds: [importProjectId],
   }));
 
-  const { citations = [] } = await chrome.storage.local.get(['citations']);
-
-  // Duplicate detection
+  // Duplicates of saved entries, or of entries earlier in this import, are skipped
   let dupCount = 0;
-  const newItems = [];
-  for (const item of toImport) {
-    const dup = findDuplicate(item, citations);
-    if (dup) {
-      dupCount++;
-    } else {
-      newItems.push(item);
+  let newItems = [];
+  await changeLibrary((list) => {
+    dupCount = 0;
+    newItems = [];
+    for (const item of toImport) {
+      if (findDuplicate(item, list) || findDuplicate(item, newItems)) dupCount++;
+      else newItems.push({ ...item });
     }
-  }
+    // Keep the file's ID (often a citation key) unless it would clash with a saved entry
+    const takenIds = new Set(list.map((c) => String(c?.id)));
+    for (const item of newItems) item.id = IbidUtils.uniqueId(item.id, takenIds);
+    return newItems.length ? [...list, ...newItems] : null;
+  });
 
   if (newItems.length === 0 && dupCount > 0) {
     showImportStatus('info', `All ${dupCount} entries are duplicates. Nothing imported.`);
@@ -1122,26 +1096,20 @@ async function importSelected() {
     return;
   }
 
-  citations.push(...newItems);
-  await chrome.storage.local.set({ citations });
-
   const dupMsg = dupCount > 0 ? `, ${dupCount} duplicate${dupCount > 1 ? 's' : ''} skipped` : '';
   showImportStatus('success', `Imported ${newItems.length} entr${newItems.length === 1 ? 'y' : 'ies'}${dupMsg}.`);
   resetImportForm();
   loadCitations();
 }
 
+/** New entries go to the project being viewed, so they don't vanish from view. */
+function manualEntryProject() {
+  const viewing = $('#lib-project-filter').value;
+  return viewing && viewing !== 'all' && viewing !== '__new__' ? viewing : 'default';
+}
+
 function findDuplicate(newItem, existing) {
-  for (const ex of existing) {
-    if (newItem.DOI && ex.DOI && newItem.DOI.toLowerCase() === ex.DOI.toLowerCase()) return ex;
-    if (newItem.ISBN && ex.ISBN && newItem.ISBN.replace(/[-\s]/g, '') === ex.ISBN.replace(/[-\s]/g, '')) return ex;
-    if (newItem.title && ex.title) {
-      const a = newItem.title.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const b = ex.title.toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (a.length > 10 && a === b) return ex;
-    }
-  }
-  return null;
+  return IbidUtils.findDuplicate(newItem, existing, { matchUrl: false });
 }
 
 function resetImportForm() {
@@ -1309,10 +1277,10 @@ $('#btn-export-download').addEventListener('click', async () => {
   const format = $('#export-format').value;
   const options = {
     includeAbstract: $('#export-opt-abstract')?.checked || false,
-    includeKeywords: $('#export-opt-keywords')?.checked || true,
+    includeKeywords: $('#export-opt-keywords')?.checked ?? true,
   };
   try {
-    const res = await chrome.runtime.sendMessage({ action: 'export', items, format, options, styleId: $('#export-style')?.value || 'apa7' });
+    const res = await chrome.runtime.sendMessage({ action: 'export', items: items.map((c) => IbidUtils.toDisplayItem(c)), format, options, styleId: $('#export-style')?.value || 'apa7' });
     if (res?.error) { showExportStatus('error', res.error); return; }
     const blob = new Blob([res.data], { type: res.mime });
     const url = URL.createObjectURL(blob);
@@ -1333,12 +1301,20 @@ $('#btn-export-copy').addEventListener('click', async () => {
   const format = $('#export-format').value;
   const options = {
     includeAbstract: $('#export-opt-abstract')?.checked || false,
-    includeKeywords: $('#export-opt-keywords')?.checked || true,
+    includeKeywords: $('#export-opt-keywords')?.checked ?? true,
   };
   try {
-    const res = await chrome.runtime.sendMessage({ action: 'export', items, format, options, styleId: $('#export-style')?.value || 'apa7' });
+    const res = await chrome.runtime.sendMessage({ action: 'export', items: items.map((c) => IbidUtils.toDisplayItem(c)), format, options, styleId: $('#export-style')?.value || 'apa7' });
     if (res?.error) { showExportStatus('error', res.error); return; }
-    await navigator.clipboard.writeText(res.data);
+    if (res.clipboardHtml && typeof ClipboardItem !== 'undefined') {
+      // Formatted bibliographies paste with their italics into Word and Google Docs
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([res.clipboardHtml], { type: 'text/html' }),
+        'text/plain': new Blob([res.clipboardText ?? res.data], { type: 'text/plain' }),
+      })]);
+    } else {
+      await navigator.clipboard.writeText(res.clipboardText ?? res.data);
+    }
     showExportStatus('success', 'Copied to clipboard!');
   } catch (err) {
     showExportStatus('error', `Copy failed: ${err.message}`);
@@ -1373,7 +1349,7 @@ function renderTagFilters() {
   row.classList.remove('hidden');
   chips.innerHTML = allTags.map(t => {
     const active = activeTagFilters.has(t.name);
-    return `<button class="tag-filter-chip px-1.5 py-0.5 rounded-full text-[9px] font-medium border transition-colors ${active ? 'border-saffron-400 text-saffron-600 bg-saffron-100 dark:bg-saffron-900/30' : 'border-zinc-200 dark:border-zinc-700 text-zinc-400 hover:border-saffron-400 hover:text-saffron-500'}" data-tag="${t.name}" style="${t.color ? `border-color:${active ? t.color : ''};color:${active ? t.color : ''}` : ''}">${t.name}</button>`;
+    return `<button class="tag-filter-chip inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border transition-colors ${active ? 'border-saffron-600 text-zinc-900 dark:text-zinc-50 bg-saffron-100 dark:bg-saffron-900/40' : 'border-zinc-300 dark:border-zinc-600 text-zinc-600 dark:text-zinc-300 hover:border-saffron-500'}" data-tag="${esc(t.name)}" aria-pressed="${active}"><span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:${IbidUtils.safeColor(t.color)}"></span>${esc(t.name)}</button>`;
   }).join('');
 
   for (const btn of chips.querySelectorAll('.tag-filter-chip')) {
@@ -1417,16 +1393,16 @@ $('#new-tag-name')?.addEventListener('keydown', (e) => {
 function renderTagList() {
   const list = $('#tag-list');
   if (allTags.length === 0) {
-    list.innerHTML = '<p class="text-xs text-zinc-400 text-center py-2">No tags yet</p>';
+    list.innerHTML = '<p class="text-xs text-zinc-500 dark:text-zinc-400 text-center py-2">No tags yet</p>';
     return;
   }
   list.innerHTML = allTags.map(t => `
     <div class="flex items-center justify-between px-2 py-1.5 rounded hover:bg-zinc-50 dark:hover:bg-zinc-800">
       <div class="flex items-center gap-2">
-        <span class="w-3 h-3 rounded-full shrink-0" style="background:${t.color || '#a1a1aa'}"></span>
-        <span class="text-xs">${t.name}</span>
+        <span class="w-3 h-3 rounded-full shrink-0" style="background:${IbidUtils.safeColor(t.color)}"></span>
+        <span class="text-xs">${esc(t.name)}</span>
       </div>
-      <button class="btn-delete-tag text-zinc-400 hover:text-red-500 transition-colors" data-id="${t.id}">
+      <button class="btn-delete-tag text-zinc-500 dark:text-zinc-400 hover:text-red-500 transition-colors" data-id="${esc(t.id)}">
         <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12"/></svg>
       </button>
     </div>
@@ -1449,8 +1425,9 @@ const origOpenEditPanel = openEditPanel;
 function getCitationTags(item) {
   return (item._tags || []).map(t => {
     const tagDef = allTags.find(td => td.name === t);
-    const color = tagDef?.color || '#a1a1aa';
-    return `<span class="text-[8px] px-1 py-0.5 rounded" style="background:${color}20;color:${color}">${t}</span>`;
+    const color = IbidUtils.safeColor(tagDef?.color);
+    // The tag's colour is a dot: a colour the user picks can't be relied on to be readable as text
+    return `<span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"><span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:${color}"></span>${esc(t)}</span>`;
   }).join('');
 }
 
@@ -1468,100 +1445,122 @@ $('#dupe-modal')?.addEventListener('click', (e) => {
 });
 
 function normalizeForDupe(s) {
-  return (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+/** Why two entries look like the same work, or null. */
+function dupeReason(a, b) {
+  if (a.DOI && b.DOI && String(a.DOI).toLowerCase() === String(b.DOI).toLowerCase()) return 'Same DOI';
+  if (typeof a.ISBN === 'string' && typeof b.ISBN === 'string'
+      && a.ISBN.replace(/[-\s]/g, '') === b.ISBN.replace(/[-\s]/g, '')
+      && a.type !== 'chapter' && b.type !== 'chapter') return 'Same ISBN'; // chapters share their book's ISBN
+  if (a.title && b.title) {
+    const na = normalizeForDupe(a.title), nb = normalizeForDupe(b.title);
+    if (na.length > 15 && na === nb) return 'Same title';
+  }
+  return null;
 }
 
 function scanDuplicates() {
   const content = $('#dupe-content');
-  const groups = [];
+  const list = allCitations;
 
-  for (let i = 0; i < allCitations.length; i++) {
-    for (let j = i + 1; j < allCitations.length; j++) {
-      const a = allCitations[i], b = allCitations[j];
-      let reason = null;
-
-      if (a.DOI && b.DOI && a.DOI.toLowerCase() === b.DOI.toLowerCase()) {
-        reason = 'Same DOI';
-      } else if (a.ISBN && b.ISBN && a.ISBN.replace(/[-\s]/g, '') === b.ISBN.replace(/[-\s]/g, '')) {
-        reason = 'Same ISBN';
-      } else if (a.title && b.title) {
-        const na = normalizeForDupe(a.title), nb = normalizeForDupe(b.title);
-        if (na.length > 15 && na === nb) reason = 'Same title';
-      }
-
-      if (reason) {
-        // Check if already in a group
-        const existing = groups.find(g => g.ids.has(a.id) || g.ids.has(b.id));
-        if (existing) {
-          existing.ids.add(a.id);
-          existing.ids.add(b.id);
-          if (!existing.items.find(x => x.id === a.id)) existing.items.push(a);
-          if (!existing.items.find(x => x.id === b.id)) existing.items.push(b);
-        } else {
-          groups.push({ reason, ids: new Set([a.id, b.id]), items: [a, b] });
-        }
-      }
+  // Group matching entries by position, joining groups that share an entry
+  const parent = list.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const reasons = new Map();
+  for (let i = 0; i < list.length; i++) {
+    if (!list[i] || typeof list[i] !== 'object') continue;
+    for (let j = i + 1; j < list.length; j++) {
+      if (!list[j] || typeof list[j] !== 'object') continue;
+      const reason = dupeReason(list[i], list[j]);
+      if (!reason) continue;
+      const ri = find(i), rj = find(j);
+      if (ri !== rj) parent[rj] = ri;
+      if (!reasons.has(find(i))) reasons.set(find(i), reason);
     }
   }
+  const byRoot = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const root = find(i);
+    if (!byRoot.has(root)) byRoot.set(root, []);
+    byRoot.get(root).push(i);
+  }
+  const groups = [...byRoot.entries()]
+    .filter(([, indices]) => indices.length > 1)
+    .map(([root, indices]) => ({
+      reason: reasons.get(root) || reasons.get(find(root)) || 'Possible duplicate',
+      refs: indices.map((i) => refOf(list[i])),
+      items: indices.map((i) => list[i]),
+    }));
 
   if (groups.length === 0) {
     content.innerHTML = `
       <div class="text-center py-6">
         <svg class="w-10 h-10 mx-auto text-emerald-400 mb-2" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-        <p class="text-sm font-medium text-emerald-600">No duplicates found</p>
-        <p class="text-xs text-zinc-400 mt-1">${allCitations.length} citations scanned</p>
+        <p class="text-sm font-medium text-emerald-700 dark:text-emerald-400">No duplicates found</p>
+        <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-1">${list.length} citations scanned</p>
       </div>`;
     return;
   }
 
   content.innerHTML = `
-    <p class="text-xs text-zinc-500 mb-3">${groups.length} duplicate group${groups.length > 1 ? 's' : ''} found</p>
-    ${groups.map((g, gi) => `
+    <p class="text-xs text-zinc-500 dark:text-zinc-400 mb-3">${groups.length} duplicate group${groups.length > 1 ? 's' : ''} found</p>
+    ${groups.map((g, gi) => {
+      const keepPos = IbidUtils.mergeKeepIndex(g.items, g.items.map((_, i) => i)); // the entry a merge keeps
+      return `
       <div class="mb-4 border border-zinc-200 dark:border-zinc-700 rounded-lg overflow-hidden">
         <div class="px-3 py-1.5 bg-amber-50 dark:bg-amber-900/10 text-[10px] font-medium text-amber-700 dark:text-amber-400 flex items-center justify-between">
-          <span>Group ${gi + 1}: ${g.reason} (${g.items.length} items)</span>
-          <button class="btn-merge-group text-[10px] px-2 py-0.5 rounded bg-saffron-500 text-white hover:bg-saffron-600" data-group="${gi}">Keep Best & Merge</button>
+          <span>Group ${gi + 1}: ${esc(g.reason)} (${g.items.length} items)</span>
+          <button class="btn-merge-group text-[10px] px-2 py-0.5 rounded bg-saffron-500 text-zinc-900 hover:bg-saffron-600" data-group="${gi}">Merge</button>
         </div>
         ${g.items.map((item, ii) => {
-          const authors = (item.author || []).map(a => a.family || a.literal || '').filter(Boolean).join(', ');
+          const authors = (Array.isArray(item.author) ? item.author : []).map(a => a?.family || a?.literal || '').filter(Boolean).join(', ');
           const year = item.issued?.['date-parts']?.[0]?.[0] || '';
           const fields = [item.title, authors, year, item['container-title'], item.DOI, item.URL].filter(Boolean).length;
+          const isKept = ii === keepPos;
           return `
-            <div class="px-3 py-2 border-t border-zinc-100 dark:border-zinc-800 flex items-start gap-2 ${ii === 0 ? 'bg-emerald-50/50 dark:bg-emerald-900/5' : ''}">
+            <div class="px-3 py-2 border-t border-zinc-100 dark:border-zinc-800 flex items-start gap-2 ${isKept ? 'bg-emerald-50/50 dark:bg-emerald-900/5' : ''}">
               <div class="min-w-0 flex-1">
-                <p class="text-xs font-medium truncate">${item.title || 'Untitled'}</p>
-                <p class="text-[10px] text-zinc-500 truncate">${authors}${year ? ` (${year})` : ''}</p>
-                <p class="text-[10px] text-zinc-400">${fields}/6 fields filled${ii === 0 ? ' — will keep' : ''}</p>
+                <p class="text-xs font-medium truncate">${esc(item.title || 'Untitled')}</p>
+                <p class="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">${esc(authors)}${year ? ` (${esc(year)})` : ''}</p>
+                <p class="text-[10px] text-zinc-500 dark:text-zinc-400">${fields}/6 fields filled${isKept ? ' — kept when merging' : ''}</p>
               </div>
-              ${ii > 0 ? `<button class="btn-delete-dupe text-[10px] px-1.5 py-0.5 rounded border border-red-200 text-red-500 hover:bg-red-50" data-id="${item.id}">Remove</button>` : ''}
+              <button class="btn-delete-dupe text-[10px] px-1.5 py-0.5 rounded border border-red-200 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30" data-group="${gi}" data-item="${ii}">Remove</button>
             </div>`;
         }).join('')}
-      </div>
-    `).join('')}
+      </div>`;
+    }).join('')}
+    <p class="text-[10px] text-zinc-500 dark:text-zinc-400">Merging keeps the most complete entry, fills its gaps from the others, and keeps every tag, project, note, quote and star.</p>
   `;
 
-  // Bind merge buttons
   for (const btn of content.querySelectorAll('.btn-merge-group')) {
     btn.addEventListener('click', async () => {
-      const gi = parseInt(btn.dataset.group);
-      const group = groups[gi];
-      // Keep the first item (most fields), delete the rest
-      const keepId = group.items[0].id;
-      const removeIds = group.items.slice(1).map(i => i.id);
-      allCitations = allCitations.filter(c => !removeIds.includes(c.id));
-      await chrome.storage.local.set({ citations: allCitations });
-      applyFiltersAndRender();
-      scanDuplicates(); // re-scan
+      const group = groups[parseInt(btn.dataset.group, 10)];
+      const ok = await ibidConfirm('Merge duplicates', `Merge these ${group.items.length} entries into one?`, { confirmText: 'Merge' });
+      if (!ok) return;
+      // The library is read again: it may have changed while the dialog was open
+      selectedRefs.clear();
+      await changeLibrary((list) => {
+        const indices = group.refs.map((ref) => IbidUtils.indexOfRef(list, ref)).filter((i) => i >= 0);
+        return indices.length < 2 ? null : IbidUtils.mergeDuplicates(list, indices).citations;
+      }, { snapshotReason: `Before merging ${group.items.length} duplicates` });
+      scanDuplicates();
     });
   }
 
-  // Bind individual delete buttons
   for (const btn of content.querySelectorAll('.btn-delete-dupe')) {
     btn.addEventListener('click', async () => {
-      const id = btn.dataset.id;
-      allCitations = allCitations.filter(c => c.id !== id);
-      await chrome.storage.local.set({ citations: allCitations });
-      applyFiltersAndRender();
+      const group = groups[parseInt(btn.dataset.group, 10)];
+      const ii = parseInt(btn.dataset.item, 10);
+      const title = String(group.items[ii]?.title || 'this citation');
+      const ok = await ibidConfirm('Remove duplicate', `Remove "${title.length > 60 ? title.slice(0, 60) + '...' : title}"? Its tags, notes and quotes are removed with it.`, { confirmText: 'Remove', danger: true });
+      if (!ok) return;
+      selectedRefs.clear();
+      await changeLibrary((list) => {
+        const i = IbidUtils.indexOfRef(list, group.refs[ii]);
+        return i < 0 ? null : IbidUtils.removeIndices(list, [i]);
+      });
       scanDuplicates();
     });
   }
@@ -1582,7 +1581,7 @@ checkBulkImport();
 
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.citations) {
-    allCitations = changes.citations.newValue || [];
+    setCitations(changes.citations.newValue || []);
     applyFiltersAndRender();
     updateExportCount();
   }
@@ -1603,8 +1602,15 @@ chrome.storage.onChanged.addListener((changes) => {
   }
 });
 
+var _bulkLoadingShown = false;
+
 // Listen for bulk import data arriving (when sidepanel is already open)
 chrome.storage.session.onChanged.addListener((changes) => {
+  if (changes.ibid_bulk_import && !changes.ibid_bulk_import.newValue && _bulkLoadingShown) {
+    _bulkLoadingShown = false;
+    showImportStatus('error', 'None of those DOIs could be resolved. Check your connection and try again.');
+    return;
+  }
   if (changes.ibid_bulk_import?.newValue) {
     const data = changes.ibid_bulk_import.newValue;
     // Check if it's a loading signal or actual data
@@ -1617,6 +1623,7 @@ chrome.storage.session.onChanged.addListener((changes) => {
       }
     } catch {}
     // Actual data arrived
+    _bulkLoadingShown = false;
     chrome.storage.session.remove(['ibid_bulk_import']);
     _processBulkImport(data);
   }
@@ -1709,15 +1716,15 @@ function initManualEntry() {
     form.classList.toggle('hidden');
     const btn = $('#btn-add-manual');
     if (opening) {
-      btn.setAttribute('class', 'p-1 rounded border border-saffron-300 dark:border-saffron-700 bg-saffron-100 dark:bg-saffron-900/30 text-saffron-500 transition-colors shrink-0');
+      btn.setAttribute('class', 'p-1 rounded border border-saffron-300 dark:border-saffron-700 bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 transition-colors shrink-0');
     } else {
-      btn.setAttribute('class', 'p-1 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-400 hover:text-saffron-600 hover:border-saffron-400 transition-colors shrink-0');
+      btn.setAttribute('class', 'p-1 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:text-saffron-600 hover:border-saffron-400 transition-colors shrink-0');
     }
   });
 
   $('#btn-cancel-manual').addEventListener('click', () => {
     $('#manual-entry-form').classList.add('hidden');
-    $('#btn-add-manual').setAttribute('class', 'p-1 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-400 hover:text-saffron-600 hover:border-saffron-400 transition-colors shrink-0');
+    $('#btn-add-manual').setAttribute('class', 'p-1 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:text-saffron-600 hover:border-saffron-400 transition-colors shrink-0');
     clearManualForm();
   });
 
@@ -1732,9 +1739,8 @@ function initManualEntry() {
         const r = res.resolved;
         if (r.title && !$('#manual-title').value) $('#manual-title').value = r.title;
         if (r.author?.length && !$('#manual-authors').value) {
-          $('#manual-authors').value = r.author.map(a =>
-            a.literal || `${a.family || ''}, ${a.given || ''}`.trim()
-          ).join('; ');
+          manualAuthors = r.author;
+          $('#manual-authors').value = IbidUtils.authorsToText(r.author);
         }
         if (r.issued?.['date-parts']?.[0]?.[0] && !$('#manual-year').value) {
           $('#manual-year').value = r.issued['date-parts'][0][0];
@@ -1766,24 +1772,14 @@ function initManualEntry() {
       issue: $('#manual-issue').value.trim() || undefined,
       page: $('#manual-pages').value.trim() || undefined,
       publisher: $('#manual-publisher').value.trim() || undefined,
-      _addedAt: new Date().toISOString(),
-      _projectIds: ['default'],
+      _dateAdded: new Date().toISOString(),
+      _projectIds: [manualEntryProject()],
     };
 
     // Parse authors
     const authorsStr = $('#manual-authors').value.trim();
     if (authorsStr) {
-      item.author = authorsStr.split(';').map(a => {
-        a = a.trim();
-        if (a.includes(',')) {
-          const [family, given] = a.split(',', 2).map(s => s.trim());
-          return { family, given };
-        }
-        const parts = a.split(/\s+/);
-        if (parts.length === 1) return { literal: parts[0] };
-        const family = parts.pop();
-        return { family, given: parts.join(' ') };
-      });
+      item.author = IbidUtils.parseAuthorsText(authorsStr, manualAuthors);
     }
 
     // Parse year
@@ -1793,26 +1789,20 @@ function initManualEntry() {
       if (!isNaN(y)) item.issued = { 'date-parts': [[y]] };
     }
 
-    // DOI or URL
-    const doiOrUrl = $('#manual-doi').value.trim();
-    if (doiOrUrl) {
-      if (doiOrUrl.match(/^10\.\d{4,}/)) {
-        item.DOI = doiOrUrl;
-      } else if (doiOrUrl.startsWith('http')) {
-        item.URL = doiOrUrl;
-      } else {
-        item.DOI = doiOrUrl;
-      }
-    }
+    // DOI, ISBN, PMID or URL
+    const identifier = IbidUtils.classifyIdentifier($('#manual-doi').value);
+    if (identifier.kind === 'doi') item.DOI = identifier.value;
+    else if (identifier.kind === 'isbn') item.ISBN = identifier.value;
+    else if (identifier.kind === 'pmid') item.PMID = identifier.value;
+    else if (identifier.kind === 'arxiv') item.URL = identifier.url;
+    else if (identifier.value) item.URL = identifier.value; // a web address, or text kept as typed
 
     // Save
-    const { citations = [] } = await chrome.storage.local.get(['citations']);
-    citations.push(item);
-    await chrome.storage.local.set({ citations });
+    await changeLibrary((list) => [...list, item]);
 
     // Done
     $('#manual-entry-form').classList.add('hidden');
-    $('#btn-add-manual').setAttribute('class', 'p-1 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-400 hover:text-saffron-600 hover:border-saffron-400 transition-colors shrink-0');
+    $('#btn-add-manual').setAttribute('class', 'p-1 rounded border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 hover:text-saffron-600 hover:border-saffron-400 transition-colors shrink-0');
     clearManualForm();
   });
 }
@@ -1824,8 +1814,15 @@ async function checkBulkImport() {
   try {
     const parsed = JSON.parse(ibid_bulk_import);
     if (parsed._loading) {
-      _showBulkLoading(parsed.count);
-      return; // storage listener will pick up the real data
+      const stale = !parsed.startedAt || Date.now() - parsed.startedAt > 10 * 60 * 1000;
+      if (!stale) {
+        _showBulkLoading(parsed.count);
+        return; // storage listener will pick up the real data
+      }
+      // The lookup never finished. Offer anything that was waiting, and stop the spinner.
+      await chrome.storage.session.remove(['ibid_bulk_import']);
+      if (parsed.pending?.length) await _processBulkImport(JSON.stringify(parsed.pending, null, 2));
+      return;
     }
   } catch {}
   await chrome.storage.session.remove(['ibid_bulk_import']);
@@ -1833,9 +1830,10 @@ async function checkBulkImport() {
 }
 
 function _showBulkLoading(count) {
+  _bulkLoadingShown = true;
   // Switch to import tab
-  for (const b of $$('.tab-btn')) b.classList.remove('active', 'bg-saffron-100', 'dark:bg-saffron-900/30', 'text-saffron-700', 'dark:text-saffron-400');
-  $('[data-tab="import"]')?.classList.add('active', 'bg-saffron-100', 'dark:bg-saffron-900/30', 'text-saffron-700', 'dark:text-saffron-400');
+  for (const b of $$('.tab-btn')) b.classList.remove('active','bg-saffron-100','dark:bg-saffron-900/30','text-saffron-700','dark:text-saffron-400');
+  $('[data-tab="import"]')?.classList.add('active','bg-saffron-100','dark:bg-saffron-900/30','text-saffron-700','dark:text-saffron-400');
   for (const tc of $$('.tab-content')) tc.classList.add('hidden');
   $('#tab-import')?.classList.remove('hidden');
   const searchBar = $('#search')?.closest('.border-b');
@@ -1847,9 +1845,9 @@ async function _processBulkImport(ibid_bulk_import) {
   try {
 
     // Switch to import tab
-    for (const b of $$('.tab-btn')) b.classList.remove('active', 'bg-saffron-100', 'dark:bg-saffron-900/30', 'text-saffron-700', 'dark:text-saffron-400');
+    for (const b of $$('.tab-btn')) b.classList.remove('active','bg-saffron-100','dark:bg-saffron-900/30','text-saffron-700','dark:text-saffron-400');
     const importBtn = $('[data-tab="import"]');
-    importBtn?.classList.add('active', 'bg-saffron-100', 'dark:bg-saffron-900/30', 'text-saffron-700', 'dark:text-saffron-400');
+    importBtn?.classList.add('active','bg-saffron-100','dark:bg-saffron-900/30','text-saffron-700','dark:text-saffron-400');
     for (const tc of $$('.tab-content')) tc.classList.add('hidden');
     $('#tab-import')?.classList.remove('hidden');
     const searchBar = $('#search')?.closest('.border-b');

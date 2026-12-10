@@ -96,6 +96,23 @@ impl IbidEngine {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Render one item in a single pass. Returns JSON:
+    /// { "bibliography": plain text, "bibliographyHtml": safe HTML, "intext": plain text }
+    #[wasm_bindgen(js_name = renderBoth)]
+    pub fn render_both(&self, item_json: &str) -> Result<String, JsValue> {
+        let xml = self.style_xml.as_ref()
+            .ok_or_else(|| JsValue::from_str("No style loaded"))?;
+        let item: CslItem = serde_json::from_str(item_json)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let r = hayagriva_renderer::render_all(&item, xml)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(serde_json::json!({
+            "bibliography": r.bibliography,
+            "bibliographyHtml": r.bibliography_html,
+            "intext": r.intext,
+        }).to_string())
+    }
+
     /// Format all loaded items as a bibliography, returns JSON array of strings
     #[wasm_bindgen(js_name = formatBibliography)]
     pub fn format_bibliography(&self) -> Result<String, JsValue> {
@@ -109,6 +126,23 @@ impl IbidEngine {
         }
         serde_json::to_string(&entries)
             .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Render a whole bibliography, sorted and numbered by the style. Takes a JSON array of
+    /// items; returns a JSON array of { "label", "text", "html" } (html is escaped and safe).
+    #[wasm_bindgen(js_name = renderBibliographyList)]
+    pub fn render_bibliography_list(&self, items_json: &str) -> Result<String, JsValue> {
+        let xml = self.style_xml.as_ref()
+            .ok_or_else(|| JsValue::from_str("No style loaded"))?;
+        let items: Vec<CslItem> = serde_json::from_str(items_json)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let list = hayagriva_renderer::render_bibliography_list(&items, xml)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let out: Vec<_> = list
+            .into_iter()
+            .map(|e| serde_json::json!({ "label": e.label, "text": e.text, "html": e.html }))
+            .collect();
+        serde_json::to_string(&out).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// Format an in-text citation for given item IDs (JSON array of item JSON objects)

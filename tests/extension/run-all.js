@@ -10,6 +10,8 @@ require('./test-resolver');
 require('./test-validation');
 require('./test-fallback-parsers');
 require('./test-phase4');
+const itemUtils = require('./test-item-utils');
 
 const { summary } = require('./test-runner');
-summary();
+// Some tests are async; wait for them before reporting
+Promise.resolve(itemUtils.asyncDone).then(summary);

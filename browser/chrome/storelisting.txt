@@ -1,10 +1,10 @@
-CHROME WEB STORE LISTING
+CHROME WEB STORE LISTING (old draft: the texts submitted to the stores are in browser/dist/*/storelisting.txt)
 ========================
 
 Name: Ibid — Citation Manager
 
 Short Description (132 chars max):
-Privacy-first citation manager. One-click accurate citations in APA, MLA, Chicago, Harvard, IEEE, Vancouver & 10,000+ styles.
+Privacy-first citation manager. One-click citations in APA, MLA, Chicago, Harvard, IEEE, Vancouver & 2,600+ styles.
 
 Category: Productivity / Education
 
@@ -17,7 +17,7 @@ Unlike other citation tools, Ibid runs a full CSL (Citation Style Language) engi
 
 FEATURES:
 - One-click cite any webpage, journal article, or PDF
-- Accurate formatting in APA 7, MLA 9, Chicago 17, Harvard, IEEE, Vancouver, AMA, and 10,000+ citation styles
+- Accurate formatting in APA 7, MLA 9, Chicago 17, Harvard, IEEE, Vancouver, AMA: 68 styles built in, 2,600+ more to download
 - Smart metadata extraction from structured data (Schema.org, Highwire, Dublin Core, OpenGraph)
 - Editable fields — fix any auto-detected metadata before copying
 - Both bibliography entry and in-text citation (parenthetical & narrative)
@@ -27,7 +27,7 @@ FEATURES:
 - Import from BibTeX, RIS, CSL-JSON, DOI, ISBN, PMID
 - Export to BibTeX, RIS, CSL-JSON, formatted text, HTML, Markdown, Word XML, CSV
 - Selective export by project, tag, type, year, or manual selection
-- Sync via Google Drive, Dropbox, OneDrive, WebDAV, FTP, or S3
+- Automatic backups of your library, and backup files you can save and restore
 - Side panel for managing your bibliography while researching
 - Context menu: right-click to cite pages, links, and save quotes
 - Keyboard shortcuts for power users
@@ -39,11 +39,11 @@ PRIVACY:
 - Zero telemetry
 - Zero data collection
 - All citation processing happens locally in your browser via WebAssembly
-- Cloud sync is optional and user-initiated
+- Your library stays on your device
 - No third-party analytics or tracking scripts
 
 Ibid was built because every existing citation extension gets citations wrong, abuses your bandwidth, or locks features behind paywalls. We built the citation manager we wish existed.
 
-Website: https://ibid.tools
+Website: https://ibid.oriclabs.com
 Support: support@ibid.tools
-Privacy Policy: https://ibid.tools/privacy.html
+Privacy Policy: https://ibid.oriclabs.com/privacy

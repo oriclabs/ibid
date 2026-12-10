@@ -57,6 +57,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Backup
   $('#btn-backup').addEventListener('click', async () => {
     const data = await chrome.storage.local.get(null);
+    delete data.librarySnapshots; // copies kept on this device; the file has the library itself
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -74,13 +75,73 @@ document.addEventListener('DOMContentLoaded', () => {
     input.addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      const text = await file.text();
-      const data = JSON.parse(text);
-      await chrome.storage.local.set(data);
+
+      let data;
+      try {
+        data = JSON.parse(await file.text());
+      } catch {
+        await ibidAlert('This file could not be read as a backup. Your library was not changed.', 'error');
+        return;
+      }
+
+      const check = IbidUtils.validateBackup(data);
+      if (!check.ok) {
+        await ibidAlert(`${check.error} Your library was not changed.`, 'error');
+        return;
+      }
+
+      if (check.hasCitations) {
+        const { citations: current = [] } = await chrome.storage.local.get(['citations']);
+        const ok = await ibidConfirm(
+          'Replace your library?',
+          `Your ${current.length} saved citation${current.length === 1 ? '' : 's'} will be replaced by the ${check.citationCount} in this backup. A copy of your current library is kept under Automatic backups.`,
+          { confirmText: 'Replace Library', danger: true }
+        );
+        if (!ok) return;
+      }
+
+      // Everything in the file is restored (settings included), except automatic backups,
+      // which belong to this device and are kept as they are.
+      const restore = { ...data };
+      delete restore.librarySnapshots;
+      try {
+        await IbidUtils.withLibraryLock(async () => {
+          if (check.hasCitations) await IbidUtils.takeSnapshot('Before restoring a backup file');
+          await chrome.storage.local.set(restore);
+        });
+      } catch (err) {
+        await ibidAlert(`The backup could not be restored: ${err.message || err}. Your library was not changed.`, 'error');
+        return;
+      }
       loadSettings();
+      renderSnapshots();
       await ibidAlert('Library restored successfully.', 'success');
     });
     input.click();
+  });
+
+  // Automatic backups
+  $('#snapshot-list').addEventListener('click', async (e) => {
+    const btn = e.target instanceof Element ? e.target.closest('.btn-restore-snapshot') : null;
+    if (!btn) return;
+    const ok = await ibidConfirm(
+      'Put back this backup?',
+      'Your library, projects and tags will be replaced by this copy. A copy of your current library is kept first, so you can switch back.',
+      { confirmText: 'Put Back', danger: true }
+    );
+    if (!ok) return;
+    try {
+      await IbidUtils.restoreSnapshot(btn.dataset.at);
+    } catch (err) {
+      await ibidAlert(`${err.message || err} Your library was not changed.`, 'error');
+      return;
+    }
+    renderSnapshots();
+    await ibidAlert('Library put back.', 'success');
+  });
+  renderSnapshots();
+  chrome.storage.onChanged.addListener((changes) => {
+    if (changes.librarySnapshots) renderSnapshots();
   });
 
   // Clear
@@ -113,7 +174,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (res?.wasmReady) {
         dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
         text.textContent = 'Rust/WASM active';
-        text.className = 'text-emerald-600 dark:text-emerald-400 font-medium';
+        text.className = 'text-emerald-700 dark:text-emerald-400 font-medium';
         if (parsers) parsers.textContent = 'Rust/WASM (7 formats)';
       } else if (res?.wasmError) {
         dot.className = 'w-2 h-2 rounded-full bg-red-400';
@@ -152,4 +213,33 @@ async function loadSettings() {
   if (settings.defaultLocale) $('#opt-locale').value = settings.defaultLocale;
   $('#opt-float').checked = settings.floatButtonEnabled ?? false;
   $('#opt-autoadd').checked = settings.autoAddToProject ?? false;
+}
+
+async function renderSnapshots() {
+  const list = document.querySelector('#snapshot-list');
+  if (!list) return;
+  const snapshots = await IbidUtils.listSnapshots();
+  list.replaceChildren();
+  if (snapshots.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'text-xs text-zinc-500 dark:text-zinc-400';
+    empty.textContent = 'None yet.';
+    list.append(empty);
+    return;
+  }
+  for (const snap of snapshots) {
+    const li = document.createElement('li');
+    li.className = 'flex items-center justify-between gap-2 text-xs';
+    const label = document.createElement('span');
+    label.className = 'text-zinc-600 dark:text-zinc-300';
+    const when = new Date(snap.at);
+    const count = snap.citations.length;
+    label.textContent = `${isNaN(when) ? snap.at : when.toLocaleString()} · ${snap.reason} · ${count} citation${count === 1 ? '' : 's'}`;
+    const btn = document.createElement('button');
+    btn.className = 'btn-restore-snapshot px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0';
+    btn.dataset.at = snap.at;
+    btn.textContent = 'Put back';
+    li.append(label, btn);
+    list.append(li);
+  }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "ibid-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "High-performance CSL citation engine for the Ibid citation manager"
 license = "MIT"

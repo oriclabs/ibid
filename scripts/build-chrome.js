@@ -1,13 +1,12 @@
-// Build script: assembles Chrome extension from shared + chrome-specific files
-// Copies WASM, styles, and extension files into browser/dist/chrome/
+// Build script: assembles an unpacked Chrome extension for local testing.
+// Output goes to its own folder: browser/dist/chrome/ holds the tracked store package.
 
 const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const DIST = path.join(ROOT, 'browser', 'dist', 'chrome');
+const DIST = path.join(ROOT, 'browser', 'dist', 'chrome-unpacked');
 const CHROME = path.join(ROOT, 'browser', 'chrome');
-const WASM = path.join(ROOT, 'browser', 'shared', 'wasm');
 
 function copyDir(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
@@ -29,16 +28,6 @@ if (fs.existsSync(DIST)) {
 
 // Copy chrome extension files
 copyDir(CHROME, DIST);
-
-// Copy WASM files
-const wasmDist = path.join(DIST, 'wasm');
-fs.mkdirSync(wasmDist, { recursive: true });
-for (const file of ['ibid_core_bg.wasm', 'ibid_core.js']) {
-  const src = path.join(WASM, file);
-  if (fs.existsSync(src)) {
-    fs.copyFileSync(src, path.join(wasmDist, file));
-  }
-}
 
 console.log(`[build] Chrome extension assembled in ${DIST}`);
 console.log(`[build] Files:`);

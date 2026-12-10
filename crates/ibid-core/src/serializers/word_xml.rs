@@ -57,7 +57,7 @@ pub fn serialize_word_xml(items: &[CslItem]) -> String {
             xml.push_str(&format!("    <b:JournalName>{}</b:JournalName>\n", xml_escape(ct)));
         }
         if let Some(ref v) = item.volume {
-            xml.push_str(&format!("    <b:Volume>{}</b:Volume>\n", v));
+            xml.push_str(&format!("    <b:Volume>{}</b:Volume>\n", xml_escape(&v.to_string())));
         }
         if let Some(ref p) = item.page {
             xml.push_str(&format!("    <b:Pages>{}</b:Pages>\n", xml_escape(p)));
@@ -101,6 +101,8 @@ fn map_word_type(item_type: &crate::types::ItemType) -> &'static str {
 }
 
 fn xml_escape(s: &str) -> String {
+    // XML 1.0 can't hold most control characters at all, even escaped: drop them
+    let s: String = s.chars().filter(|&c| c == '\t' || c == '\n' || c == '\r' || !c.is_control()).collect();
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 

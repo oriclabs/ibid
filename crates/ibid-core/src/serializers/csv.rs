@@ -58,11 +58,18 @@ pub fn serialize_csv(items: &[CslItem], delimiter: char, include_header: bool) -
     out
 }
 
+/// Quote a cell when it needs it, and stop spreadsheets from running it as a formula: a cell
+/// starting with = + - @ (or a tab or carriage return) gets a leading apostrophe, as OWASP
+/// recommends for CSV exports.
 fn csv_escape(s: &str, delimiter: char) -> String {
-    if s.contains(delimiter) || s.contains('"') || s.contains('\n') {
+    let mut s = s.to_string();
+    if matches!(s.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r')) {
+        s.insert(0, '\'');
+    }
+    if s.contains(delimiter) || s.contains('"') || s.contains('\n') || s.contains('\r') {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
-        s.to_string()
+        s
     }
 }
 

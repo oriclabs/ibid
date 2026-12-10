@@ -2,21 +2,26 @@
 const path = require('path');
 const { chromium } = require('@playwright/test');
 
-const EXTENSION_PATH = path.resolve(__dirname, '../../browser/chrome');
+// IBID_EXTENSION_PATH loads another build, such as an older release for upgrade tests.
+const EXTENSION_PATH = process.env.IBID_EXTENSION_PATH || path.resolve(__dirname, '../../browser/chrome');
 
 /**
  * Launch a persistent Chromium context with the Ibid extension loaded.
  * Returns { context, extensionId, popupUrl, sidepanelUrl }.
  */
-async function launchWithExtension() {
-  const context = await chromium.launchPersistentContext('', {
+async function launchWithExtension({ extensionPath = EXTENSION_PATH, userDataDir = '' } = {}) {
+  // IBID_CHROMIUM points at a Chromium build when Playwright's own isn't installed;
+  // IBID_HEADLESS=1 runs without taking over the screen. Pass userDataDir to reuse a profile.
+  const context = await chromium.launchPersistentContext(userDataDir, {
     headless: false,
+    ...(process.env.IBID_CHROMIUM ? { executablePath: process.env.IBID_CHROMIUM } : {}),
     args: [
-      `--disable-extensions-except=${EXTENSION_PATH}`,
-      `--load-extension=${EXTENSION_PATH}`,
+      `--disable-extensions-except=${extensionPath}`,
+      `--load-extension=${extensionPath}`,
       '--no-first-run',
       '--disable-default-apps',
       '--disable-popup-blocking',
+      ...(process.env.IBID_HEADLESS ? ['--headless=new'] : []),
     ],
   });
 

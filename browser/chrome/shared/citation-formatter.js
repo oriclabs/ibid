@@ -1,5 +1,5 @@
 // shared/citation-formatter.js — Unified citation formatting API
-// Tries Rust CSL renderer (WASM) first for all 74 styles, falls back to JS 6-family formatter.
+// Tries Rust CSL renderer (WASM) first for all 68 styles, falls back to JS 6-family formatter.
 // Used by both popup.js and sidepanel.js.
 
 const CitationFormatter = (() => {
@@ -67,19 +67,18 @@ const CitationFormatter = (() => {
   // -------------------------------------------------------------------------
 
   function esc(str) {
-    if (!str) return '';
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return IbidUtils.escapeHtml(str);
   }
 
   function jsBibHtml(item, style) {
     const a = esc(formatAuthors(item.author, style));
-    const year = item.issued?.['date-parts']?.[0]?.[0] || 'n.d.';
+    const year = esc(item.issued?.['date-parts']?.[0]?.[0] || 'n.d.');
     const title = esc(item.title || 'Untitled');
     const container = esc(item['container-title'] || '');
     const vol = esc(String(item.volume || ''));
     const iss = esc(String(item.issue || ''));
     // Convert page hyphens to en-dashes for proper typography
-    const pg = esc((item.page || '').replace(/(\d)-(\d)/g, '$1\u2013$2'));
+    const pg = esc(String(item.page || '').replace(/(\d)-(\d)/g, '$1\u2013$2'));
     const doi = item.DOI ? `https://doi.org/${esc(item.DOI)}` : '';
     const url = esc(item.URL || '');
     const isJournal = item.type === 'article-journal' || item.type === 'article' || item.type === 'article-magazine';
@@ -113,7 +112,7 @@ const CitationFormatter = (() => {
         let parts = [a || 'Unknown', year];
         parts.push(item.type === 'book' || item.type === 'thesis' ? `<i>${title}</i>` : `\u201c${title}\u201d`);
         if (container) { let c = `<i>${container}</i>`; if (vol) c += ` ${vol}`; if (iss) c += `, no. ${iss}`; if (pg) c += `: ${pg}`; parts.push(c); }
-        if (pub && item.publisher_place) parts.push(`${item.publisher_place}: ${pub}`);
+        if (pub && item.publisher_place) parts.push(`${esc(item.publisher_place)}: ${pub}`);
         else if (pub) parts.push(pub);
         if (access) parts.push(access);
         return parts.filter(Boolean).join('. ').replace(/\.\./g, '.') + '.';
@@ -124,24 +123,24 @@ const CitationFormatter = (() => {
         parts.push(isBookLike ? `<i>${title}</i>` : `\u2018${title}\u2019`);
         if (container) { let c = `<i>${container}</i>`; if (vol) c += `, ${vol}`; if (iss) c += `(${iss})`; if (pg) c += `, pp. ${pg}`; parts.push(c); }
         if (pub) parts.push(pub);
-        if (doi) parts.push(`doi:${item.DOI}`); else if (url) parts.push(`Available at: ${url}`);
+        if (doi) parts.push(`doi:${esc(item.DOI)}`); else if (url) parts.push(`Available at: ${url}`);
         return parts.filter(Boolean).join('. ').replace(/\.\./g, '.') + '.';
       }
       case 'ieee': {
-        let parts = [formatAuthors(item.author, 'ieee'), `\u201c${title},\u201d`];
+        let parts = [esc(formatAuthors(item.author, 'ieee')), `\u201c${title},\u201d`];
         if (container) parts.push(`<i>${container}</i>`);
         if (vol) parts.push(`vol. ${vol}`); if (iss) parts.push(`no. ${iss}`);
         if (pg) parts.push(`pp. ${pg}`);
         if (year !== 'n.d.') parts.push(year);
-        if (item.DOI) parts.push(`doi: ${item.DOI}`);
+        if (item.DOI) parts.push(`doi: ${esc(item.DOI)}`);
         return '[1] ' + parts.filter(Boolean).join(', ') + '.';
       }
       case 'vancouver': {
-        const va = formatAuthors(item.author, 'vancouver');
+        const va = esc(formatAuthors(item.author, 'vancouver'));
         let parts = [`${va}.`, `${title}.`];
         if (container) parts.push(`${container}. ${year}${vol ? `;${vol}` : ''}${iss ? `(${iss})` : ''}${pg ? `:${pg}` : ''}.`);
         else if (year !== 'n.d.') parts.push(`${year}.`);
-        if (item.DOI) parts.push(`doi: ${item.DOI}`);
+        if (item.DOI) parts.push(`doi: ${esc(item.DOI)}`);
         return '1. ' + parts.filter(Boolean).join(' ');
       }
       default:
@@ -151,10 +150,7 @@ const CitationFormatter = (() => {
 
   function jsBibText(item, style) {
     // Strip HTML tags from the HTML version
-    const html = jsBibHtml(item, style);
-    const tmp = document.createElement('div');
-    tmp.innerHTML = html;
-    return tmp.textContent;
+    return IbidUtils.htmlToText(jsBibHtml(item, style));
   }
 
   // -------------------------------------------------------------------------
@@ -205,10 +201,10 @@ const CitationFormatter = (() => {
       const res = await chrome.runtime.sendMessage({
         action: 'formatBoth',
         styleId,
-        item,
+        item: IbidUtils.toDisplayItem(item),
       });
       if (res?.error || !res?.bibliography) return null;
-      return { bib: res.bibliography, intext: res.intext };
+      return { bib: res.bibliography, bibHtml: res.bibliographyHtml, intext: res.intext };
     } catch {
       return null;
     }
@@ -247,15 +243,12 @@ const CitationFormatter = (() => {
     // Try WASM first
     const wasm = await wasmFormatBoth(item, styleId);
     if (wasm?.bib) {
-      if (opts.html) return wasm.bib;
-      // Strip HTML tags for text output
-      const tmp = document.createElement('div');
-      tmp.innerHTML = wasm.bib;
-      return tmp.textContent;
+      return opts.html ? IbidUtils.sanitizeRichText(wasm.bibHtml || esc(wasm.bib)) : wasm.bib;
     }
     // JS fallback — resolve to family
     const family = resolveStyleFamily(styleId);
-    return opts.html ? jsBibHtml(item, family) : jsBibText(item, family);
+    const shown = IbidUtils.toDisplayItem(item);
+    return opts.html ? jsBibHtml(shown, family) : jsBibText(shown, family);
   }
 
   /**
@@ -264,7 +257,8 @@ const CitationFormatter = (() => {
    */
   function formatBibSync(item, styleId, opts = {}) {
     const family = resolveStyleFamily(styleId);
-    return opts.html ? jsBibHtml(item, family) : jsBibText(item, family);
+    const shown = IbidUtils.toDisplayItem(item);
+    return opts.html ? jsBibHtml(shown, family) : jsBibText(shown, family);
   }
 
   /**
@@ -300,15 +294,11 @@ const CitationFormatter = (() => {
 
     // Use WASM bib if available, otherwise JS
     let bib;
+    const shown = IbidUtils.toDisplayItem(item);
     if (wasm?.bib) {
-      bib = wasm.bib;
-      if (!opts.html) {
-        const tmp = document.createElement('div');
-        tmp.innerHTML = bib;
-        bib = tmp.textContent;
-      }
+      bib = opts.html ? IbidUtils.sanitizeRichText(wasm.bibHtml || esc(wasm.bib)) : wasm.bib;
     } else {
-      bib = opts.html ? jsBibHtml(item, family) : jsBibText(item, family);
+      bib = opts.html ? jsBibHtml(shown, family) : jsBibText(shown, family);
     }
 
     // In-text: WASM for parenthetical, JS for narrative
@@ -333,7 +323,7 @@ const CitationFormatter = (() => {
     if (!styles.length) {
       // Fallback to 6 basic families
       return ['apa', 'mla', 'chicago', 'harvard', 'ieee', 'vancouver']
-        .map(s => `<option value="${s}" ${s === selectedId ? 'selected' : ''}>${s.toUpperCase()}</option>`)
+        .map(s => `<option value="${esc(s)}" ${s === selectedId ? 'selected' : ''}>${esc(s.toUpperCase())}</option>`)
         .join('');
     }
 
@@ -347,9 +337,9 @@ const CitationFormatter = (() => {
 
     let html = '';
     for (const [group, items] of Object.entries(groups)) {
-      html += `<optgroup label="${group}">`;
+      html += `<optgroup label="${esc(group)}">`;
       for (const s of items) {
-        html += `<option value="${s.id}" ${s.id === selectedId ? 'selected' : ''}>${s.name}</option>`;
+        html += `<option value="${esc(s.id)}" ${s.id === selectedId ? 'selected' : ''}>${esc(s.name)}</option>`;
       }
       html += '</optgroup>';
     }
@@ -400,7 +390,7 @@ const CitationFormatter = (() => {
     const dropUp = opts.dropUp !== false; // default: open upward
 
     // Find display name
-    const getName = (id) => (styles.find(s => s.id === id) || {}).name || id;
+    const getName = (id) => (styles.find(s => s.id === IbidUtils.canonicalStyleId(id)) || {}).name || id;
 
     // Dropdown position classes
     const posClass = dropUp ? 'bottom-full mb-1' : 'top-full mt-1';
@@ -410,8 +400,8 @@ const CitationFormatter = (() => {
     wrapper.className = 'relative';
     wrapper.innerHTML = `
       <button class="sp-btn w-full px-2 py-1 rounded border border-zinc-200 dark:border-zinc-600 bg-white dark:bg-zinc-700 text-[10px] text-left flex items-center justify-between gap-1 hover:border-saffron-400 transition-colors cursor-pointer" type="button">
-        <span class="sp-label truncate">${getName(selectedId)}</span>
-        <svg class="w-3 h-3 shrink-0 text-zinc-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
+        <span class="sp-label truncate">${esc(getName(selectedId))}</span>
+        <svg class="w-3 h-3 shrink-0 text-zinc-500 dark:text-zinc-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
       </button>
       <div class="sp-dropdown hidden absolute left-0 right-0 ${posClass} bg-white dark:bg-zinc-800 rounded-lg border border-zinc-200 dark:border-zinc-700 shadow-lg z-[60] overflow-hidden" style="min-width:200px">
         <div class="p-1.5 border-b border-zinc-100 dark:border-zinc-700">
@@ -447,7 +437,7 @@ const CitationFormatter = (() => {
 
       // Recent (only without search)
       if (!q && recent.length > 0) {
-        html += `<div class="px-2 py-0.5 text-[8px] font-semibold text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">Recent</div>`;
+        html += `<div class="px-2 py-0.5 text-[8px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">Recent</div>`;
         html += recent.map(s => itemHtml(s)).join('');
         html += `<div class="border-t border-zinc-100 dark:border-zinc-700"></div>`;
       }
@@ -459,18 +449,18 @@ const CitationFormatter = (() => {
           if (!groups[g]) groups[g] = [];
           groups[g].push(s);
         }
-        html += `<div class="px-2 py-0.5 text-[8px] font-semibold text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">All Styles (${styles.length})</div>`;
+        html += `<div class="px-2 py-0.5 text-[8px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">All Styles (${styles.length})</div>`;
         for (const g of Object.keys(groups).sort()) {
-          html += `<div class="px-2 py-0.5 text-[8px] font-medium text-zinc-400 bg-zinc-50/50 dark:bg-zinc-900/30">${g}</div>`;
+          html += `<div class="px-2 py-0.5 text-[8px] font-medium text-zinc-500 dark:text-zinc-400 bg-zinc-50/50 dark:bg-zinc-900/30">${esc(g)}</div>`;
           html += groups[g].map(s => itemHtml(s)).join('');
         }
       } else if (filtered.length === 0) {
-        html += `<div class="px-3 py-2 text-center text-[10px] text-zinc-400">No bundled styles match "${q}"</div>`;
-        html += `<div class="sp-remote-results px-1 py-1"><div class="px-2 py-1 text-[9px] text-zinc-400 text-center">Searching 2600+ CSL styles online...</div></div>`;
+        html += `<div class="px-3 py-2 text-center text-[10px] text-zinc-500 dark:text-zinc-400">No bundled styles match "${esc(q)}"</div>`;
+        html += `<div class="sp-remote-results px-1 py-1"><div class="px-2 py-1 text-[9px] text-zinc-500 dark:text-zinc-400 text-center">Searching 2600+ CSL styles online...</div></div>`;
         // Trigger async remote search
         searchRemote(q);
       } else {
-        html += `<div class="px-2 py-0.5 text-[8px] text-zinc-400">${filtered.length} result${filtered.length !== 1 ? 's' : ''}</div>`;
+        html += `<div class="px-2 py-0.5 text-[8px] text-zinc-500 dark:text-zinc-400">${filtered.length} result${filtered.length !== 1 ? 's' : ''}</div>`;
         html += filtered.map(s => itemHtml(s)).join('');
       }
 
@@ -525,31 +515,31 @@ const CitationFormatter = (() => {
         const container = listEl.querySelector('.sp-remote-results');
         if (!container) return;
         if (!res?.styles?.length) {
-          container.innerHTML = `<div class="px-2 py-2 text-[9px] text-zinc-400 text-center">No styles found for "${q}"</div>`;
+          container.innerHTML = `<div class="px-2 py-2 text-[9px] text-zinc-500 dark:text-zinc-400 text-center">No styles found for "${esc(q)}"</div>`;
           return;
         }
-        let html = `<div class="px-2 py-0.5 text-[8px] font-semibold text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50">Online (${res.styles.length} results)</div>`;
+        let html = `<div class="px-2 py-0.5 text-[8px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50">Online (${res.styles.length} results)</div>`;
         for (const s of res.styles) {
           // Skip styles already in local list
           if (styles.find(ls => ls.id === s.id)) continue;
-          html += `<button class="sp-download w-full text-left px-2.5 py-1 text-[10px] flex items-center justify-between gap-1 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 text-zinc-700 dark:text-zinc-300 transition-colors" data-id="${s.id}" data-name="${s.name}" type="button">
-            <span class="truncate">${s.name}</span>
-            <span class="text-[8px] px-1 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-600 dark:text-saffron-400 shrink-0">download</span>
+          html += `<button class="sp-download w-full text-left px-2.5 py-1 text-[10px] flex items-center justify-between gap-1 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 text-zinc-700 dark:text-zinc-300 transition-colors" data-id="${esc(s.id)}" data-name="${esc(s.name)}" type="button">
+            <span class="truncate">${esc(s.name)}</span>
+            <span class="text-[8px] px-1 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 shrink-0">download</span>
           </button>`;
         }
         container.innerHTML = html;
         bindDownloadButtons();
       } catch {
         const container = listEl.querySelector('.sp-remote-results');
-        if (container) container.innerHTML = `<div class="px-2 py-2 text-[9px] text-zinc-400 text-center">Search unavailable offline</div>`;
+        if (container) container.innerHTML = `<div class="px-2 py-2 text-[9px] text-zinc-500 dark:text-zinc-400 text-center">Search unavailable offline</div>`;
       }
     }
 
     function itemHtml(s) {
-      const active = s.id === selectedId;
-      return `<button class="sp-item w-full text-left px-2.5 py-1 text-[10px] flex items-center justify-between gap-1 transition-colors ${active ? 'bg-saffron-50 dark:bg-saffron-900/20 text-saffron-700 dark:text-saffron-400 font-medium' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50 text-zinc-700 dark:text-zinc-300'}" data-id="${s.id}" data-name="${s.name}" type="button">
-        <span class="truncate">${s.name}</span>
-        <span class="text-[8px] px-1 py-0.5 rounded shrink-0 ${active ? 'bg-saffron-200 dark:bg-saffron-800 text-saffron-700 dark:text-saffron-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-400'}">${s.field || 'generic'}</span>
+      const active = s.id === IbidUtils.canonicalStyleId(selectedId);
+      return `<button class="sp-item w-full text-left px-2.5 py-1 text-[10px] flex items-center justify-between gap-1 transition-colors ${active ? 'bg-saffron-50 dark:bg-saffron-900/20 text-saffron-700 dark:text-saffron-400 font-medium' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50 text-zinc-700 dark:text-zinc-300'}" data-id="${esc(s.id)}" data-name="${esc(s.name)}" type="button">
+        <span class="truncate">${esc(s.name)}</span>
+        <span class="text-[8px] px-1 py-0.5 rounded shrink-0 ${active ? 'bg-saffron-200 dark:bg-saffron-800 text-saffron-700 dark:text-saffron-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'}">${esc(s.field || 'generic')}</span>
       </button>`;
     }
 

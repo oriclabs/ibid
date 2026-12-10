@@ -19,6 +19,15 @@ const DIST = path.join(ROOT, 'browser', 'dist');
 const manifest = JSON.parse(fs.readFileSync(path.join(CHROME_SRC, 'manifest.json'), 'utf-8'));
 const VERSION = manifest.version;
 
+// A package without these would install but fail to start, so stop before building one.
+const REQUIRED_FILES = ['wasm/ibid_core.js', 'wasm/ibid_core_bg.wasm', 'styles/ibid.css'];
+const missing = REQUIRED_FILES.filter((f) => !fs.existsSync(path.join(CHROME_SRC, f)));
+if (missing.length) {
+  console.error(`Cannot build packages. Missing from browser/chrome: ${missing.join(', ')}`);
+  console.error('Run "npm run wasm:build" and "npm run css:build" first.');
+  process.exit(1);
+}
+
 console.log(`Building store packages for Ibid v${VERSION}\n`);
 
 // Files/dirs to exclude from ZIP
@@ -32,7 +41,7 @@ function createZip(sourceDir, zipPath) {
     'import zipfile, os, sys',
     `src = "${absSrc}"`,
     `dst = "${absZip}"`,
-    'exclude = {"storelisting.txt", ".DS_Store", "Thumbs.db"}',
+    'exclude = {"storelisting.txt", ".DS_Store", "Thumbs.db", ".gitignore", "package.json", "ibid_core.d.ts", "ibid_core_bg.wasm.d.ts"}',
     'with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zf:',
     '    for root, dirs, files in os.walk(src):',
     '        for f in files:',
