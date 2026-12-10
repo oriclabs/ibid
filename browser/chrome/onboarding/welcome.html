@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Welcome to Ibid</title>
   <link rel="stylesheet" href="../styles/ibid.css">
+  <script src="../shared/theme.js"></script>
 </head>
 <body class="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 font-sans">
 
-  <div class="max-w-lg mx-auto py-12 px-6 text-center">
+  <main class="max-w-lg mx-auto py-12 px-6 text-center">
 
     <!-- Logo -->
     <img src="../icons/icon-128.png" alt="Ibid" class="w-20 h-20 rounded-2xl mx-auto mb-6" style="box-shadow: 0 4px 16px rgba(244,151,7,0.2);">
@@ -22,7 +23,7 @@
       <div class="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-4 flex gap-4">
         <div class="w-8 h-8 rounded-full bg-saffron-100 dark:bg-saffron-900/30 flex items-center justify-center text-saffron-700 dark:text-saffron-400 font-bold shrink-0">1</div>
         <div>
-          <h3 class="font-semibold text-sm mb-0.5">Click the Ibid icon on any page</h3>
+          <h2 class="font-semibold text-sm mb-0.5">Click the Ibid icon on any page</h2>
           <p class="text-xs text-zinc-500 dark:text-zinc-400">Navigate to a webpage, article, or journal and click the Ibid icon in your toolbar. Metadata fills automatically.</p>
         </div>
       </div>
@@ -30,7 +31,7 @@
       <div class="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-4 flex gap-4">
         <div class="w-8 h-8 rounded-full bg-saffron-100 dark:bg-saffron-900/30 flex items-center justify-center text-saffron-700 dark:text-saffron-400 font-bold shrink-0">2</div>
         <div>
-          <h3 class="font-semibold text-sm mb-0.5">Choose your citation style</h3>
+          <h2 class="font-semibold text-sm mb-0.5">Choose your citation style</h2>
           <p class="text-xs text-zinc-500 dark:text-zinc-400">Pick from 68 built-in styles (APA, MLA, Chicago, IEEE, Vancouver, and more). Search by name or field.</p>
         </div>
       </div>
@@ -38,7 +39,7 @@
       <div class="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-4 flex gap-4">
         <div class="w-8 h-8 rounded-full bg-saffron-100 dark:bg-saffron-900/30 flex items-center justify-center text-saffron-700 dark:text-saffron-400 font-bold shrink-0">3</div>
         <div>
-          <h3 class="font-semibold text-sm mb-0.5">Copy or save to your library</h3>
+          <h2 class="font-semibold text-sm mb-0.5">Copy or save to your library</h2>
           <p class="text-xs text-zinc-500 dark:text-zinc-400">Copy the formatted citation to your clipboard, or click "Add to Project" to save it in your library for later.</p>
         </div>
       </div>
@@ -55,7 +56,7 @@
       </div>
 
       <div class="flex gap-3 items-start text-xs text-zinc-500 dark:text-zinc-400">
-        <kbd data-shortcut="cite-page" class="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-[10px] font-mono shrink-0 text-zinc-700 dark:text-zinc-300">Alt+Shift+C</kbd>
+        <kbd data-shortcut="cite-page" class="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-[11px] font-mono shrink-0 text-zinc-700 dark:text-zinc-300">Alt+Shift+C</kbd>
         <span>Keyboard shortcut to open the cite popup instantly.</span>
       </div>
 
@@ -67,7 +68,7 @@
 
     <!-- Scholarly API access -->
     <div class="mt-8 bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-4 text-left">
-      <h3 class="font-semibold text-sm mb-1">Scholarly API access <span class="text-xs font-normal text-zinc-500 dark:text-zinc-400">(optional)</span></h3>
+      <h2 class="font-semibold text-sm mb-1">Scholarly API access <span class="text-xs font-normal text-zinc-500 dark:text-zinc-400">(optional)</span></h2>
       <p class="text-xs text-zinc-500 dark:text-zinc-400 mb-3">Allow Ibid to fetch metadata from arXiv, DOI.org, and other scholarly APIs for better citation accuracy. No data is collected.</p>
       <button id="btn-grant-api" class="px-4 py-2 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-saffron-100 dark:hover:bg-saffron-900/30 text-sm font-medium text-zinc-700 dark:text-zinc-300 hover:text-saffron-700 border border-zinc-200 dark:border-zinc-700 transition-colors">
         Grant API access
@@ -85,13 +86,12 @@
     </div>
 
     <!-- Privacy note -->
-    <p class="mt-6 text-[10px] text-zinc-500 dark:text-zinc-400">
+    <p class="mt-6 text-[11px] text-zinc-500 dark:text-zinc-400">
       Ibid is 100% private. No telemetry, no accounts, no data collection. All processing happens locally in your browser.
     </p>
 
-  </div>
+  </main>
 
-  <script src="../shared/theme.js"></script>
   <script src="../shared/shortcuts.js"></script>
   <script src="../shared/item-utils.js"></script>
   <script src="welcome.js"></script>

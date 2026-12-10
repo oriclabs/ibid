@@ -88,6 +88,103 @@ function openDialog({ render, initialFocus, escapeValue, onKey }) {
 const BOX = (c, extra = '') => `background:${c.panel};border-radius:12px;padding:20px;max-width:320px;width:90%;box-shadow:0 20px 40px rgba(0,0,0,0.25);font-family:Inter,system-ui,sans-serif;animation:ibidScaleIn 0.15s ease;${extra}`;
 const BUTTON = 'padding:6px 16px;border-radius:6px;font-size:12px;cursor:pointer;';
 
+// ---------------------------------------------------------------------------
+// Modals and menus the pages show by removing the `hidden` class. These watch the class, so
+// every way a page opens or closes them gets the same behaviour.
+// ---------------------------------------------------------------------------
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const visibleIn = (el) => [...el.querySelectorAll(FOCUSABLE)].filter((n) => n.offsetParent !== null || n === document.activeElement);
+const isOpen = (el) => !el.classList.contains('hidden');
+
+/**
+ * A modal: when shown, focus moves into it and Tab stays inside; Escape closes it; when it
+ * closes, focus goes back to where it was. `close` defaults to adding `hidden`.
+ * `box` is the visible panel inside a full-screen backdrop (defaults to its first child).
+ */
+window.ibidManageModal = function (el, { label, close, box } = {}) {
+  if (!el || el._ibidModal) return;
+  el._ibidModal = true;
+  const panel = box || el.firstElementChild || el;
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-modal', 'true');
+  if (label) panel.setAttribute('aria-label', label);
+  const doClose = close || (() => el.classList.add('hidden'));
+  let previous = null;
+
+  const keydown = (e) => {
+    if (!isOpen(el)) return;
+    if (document.querySelector('.ibid-dialog-overlay')) return; // a confirm on top handles its own keys
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); doClose(); return; }
+    if (e.key !== 'Tab') return;
+    const items = visibleIn(panel);
+    if (!items.length) { e.preventDefault(); return; }
+    const first = items[0], last = items[items.length - 1];
+    if (!panel.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+
+  const sync = () => {
+    if (isOpen(el)) {
+      if (previous) return;
+      previous = document.activeElement;
+      document.addEventListener('keydown', keydown, true);
+      // After the page's own code has filled the panel and chosen a field to focus
+      setTimeout(() => {
+        if (isOpen(el) && !panel.contains(document.activeElement)) {
+          const items = visibleIn(panel);
+          (items.find((n) => /^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName)) || items[0] || panel)?.focus?.();
+        }
+      }, 0);
+    } else if (previous) {
+      document.removeEventListener('keydown', keydown, true);
+      const back = previous;
+      previous = null;
+      if (back && document.contains(back) && typeof back.focus === 'function') back.focus();
+    }
+  };
+  if (!panel.hasAttribute('tabindex')) panel.setAttribute('tabindex', '-1');
+  new MutationObserver(sync).observe(el, { attributes: true, attributeFilter: ['class'] });
+  sync();
+};
+
+/**
+ * A menu opened by a button: the button says whether it is open (aria-expanded), Escape
+ * closes it and puts focus back on the button, and Up/Down move between its items.
+ */
+window.ibidManageMenu = function (button, menu, { close } = {}) {
+  if (!button || !menu || menu._ibidMenu) return;
+  menu._ibidMenu = true;
+  button.setAttribute('aria-haspopup', 'true');
+  if (menu.id) button.setAttribute('aria-controls', menu.id);
+  const doClose = close || (() => menu.classList.add('hidden'));
+  const sync = () => button.setAttribute('aria-expanded', String(isOpen(menu)));
+  new MutationObserver(sync).observe(menu, { attributes: true, attributeFilter: ['class'] });
+  sync();
+  document.addEventListener('keydown', (e) => {
+    if (!isOpen(menu)) return;
+    if (document.querySelector('.ibid-dialog-overlay')) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      doClose();
+      button.focus();
+      return;
+    }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && (menu.contains(document.activeElement) || document.activeElement === button)) {
+      // Lists and fields inside the menu keep their own arrow keys
+      if (/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
+      const items = visibleIn(menu);
+      if (!items.length) return;
+      e.preventDefault();
+      const i = items.indexOf(document.activeElement);
+      const next = e.key === 'ArrowDown' ? (i + 1) % items.length : (i <= 0 ? items.length - 1 : i - 1);
+      items[next].focus();
+    }
+  }, true);
+};
+
 /**
  * Custom confirm dialog — returns Promise<boolean>
  * @param {string} title - Main message

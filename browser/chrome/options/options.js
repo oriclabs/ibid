@@ -35,6 +35,10 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.textContent = granted ? 'Turn off' : 'Allow access';
     btn.dataset.granted = granted ? '1' : '';
     status.textContent = granted ? 'Allowed: arXiv, doi.org, Semantic Scholar, Wikipedia' : 'Not allowed. Lookups use Crossref, OpenAlex, Open Library and NCBI only.';
+    status.classList.toggle('text-emerald-700', granted);
+    status.classList.toggle('dark:text-emerald-400', granted);
+    status.classList.toggle('text-zinc-500', !granted);
+    status.classList.toggle('dark:text-zinc-400', !granted);
   }
 
   IbidUtils.hasScholarlyAccess().then(updateApiStatus);
@@ -140,17 +144,55 @@ document.addEventListener('DOMContentLoaded', () => {
     if (changes.librarySnapshots) renderSnapshots();
   });
 
-  // Clear
+  // Clear: a copy of the library is kept under Automatic backups, so this can be undone
   $('#btn-clear').addEventListener('click', async () => {
     const ok = await ibidConfirm(
-      'Delete all data?',
-      'This will permanently delete all citations, projects, tags, and settings. This cannot be undone.',
-      { confirmText: 'Delete Everything', danger: true }
+      'Clear all data?',
+      'This deletes your citations, projects, tags and settings. A copy of your library is kept under Automatic backups, where you can put it back.',
+      { confirmText: 'Clear all data', danger: true }
     );
-    if (ok) {
+    if (!ok) return;
+    await IbidUtils.withLibraryLock(async () => {
+      await IbidUtils.takeSnapshot('Before clearing all data');
+      const { librarySnapshots } = await chrome.storage.local.get('librarySnapshots');
       await chrome.storage.local.clear();
-      loadSettings();
-      await ibidAlert('All data cleared.', 'success');
+      // An empty list, not a missing one: a missing library is restored from the backups
+      await chrome.storage.local.set({ citations: [], ...(librarySnapshots ? { librarySnapshots } : {}) });
+    });
+    await loadSettings();
+    await renderSnapshots();
+    await ibidAlert('All data cleared. A copy of your library is under Automatic backups.', 'success');
+  });
+
+  // Delete the automatic backups, for a device with nothing left on it
+  $('#btn-delete-snapshots').addEventListener('click', async () => {
+    const ok = await ibidConfirm(
+      'Delete all automatic backups?',
+      'The copies kept before big changes are deleted for good. Your library itself is not changed.',
+      { confirmText: 'Delete backups', danger: true }
+    );
+    if (!ok) return;
+    await IbidUtils.withLibraryLock(() => chrome.storage.local.set({ librarySnapshots: [] }));
+    await renderSnapshots();
+  });
+
+  // Theme
+  $('#opt-theme').addEventListener('change', () => {
+    const theme = $('#opt-theme').value;
+    chrome.storage.local.set({ theme, spTheme: theme }); // the side panel's own older key too
+    window.IbidTheme?.apply(theme);
+  });
+
+  // Shortcuts: the browser's own page for changing them
+  $('#btn-shortcuts').addEventListener('click', async () => {
+    const hint = $('#shortcuts-hint');
+    try {
+      if (chrome.commands?.openShortcutSettings) { await chrome.commands.openShortcutSettings(); return; }
+      const edge = navigator.userAgent.includes('Edg/');
+      await chrome.tabs.create({ url: edge ? 'edge://extensions/shortcuts' : 'chrome://extensions/shortcuts' });
+    } catch {
+      hint.textContent = 'Open your browser\'s extensions page and choose Keyboard shortcuts (in Firefox: Add-ons, the gear menu, Manage Extension Shortcuts).';
+      hint.classList.remove('hidden');
     }
   });
 
@@ -204,6 +246,8 @@ async function loadSettings() {
     'floatButtonEnabled',
     'autoAddToProject',
     'autoLookup',
+    'theme',
+    'spTheme',
   ]);
 
   // Every style is listed; an ID saved by an older version selects its current style
@@ -212,6 +256,7 @@ async function loadSettings() {
   $('#opt-float').checked = settings.floatButtonEnabled ?? false;
   $('#opt-autoadd').checked = settings.autoAddToProject ?? false;
   $('#opt-autolookup').checked = settings.autoLookup !== false; // on unless turned off
+  $('#opt-theme').value = settings.theme || settings.spTheme || 'system';
 }
 
 async function renderSnapshots() {

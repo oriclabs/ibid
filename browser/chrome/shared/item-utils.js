@@ -254,6 +254,15 @@
     ['motion-picture', 'Film/Video'], ['broadcast', 'Broadcast'],
   ];
 
+  /** A type's name for people: "article-journal" → "Journal Article"; others are tidied. */
+  function typeLabel(type) {
+    const t = normalizeType(type) || 'webpage';
+    const known = SOURCE_TYPES.find(([id]) => id === t);
+    if (known) return known[1];
+    const words = String(t).replace(/[-_]+/g, ' ').trim();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+
   /**
    * Earlier versions could save an ISBN or PMID typed into the identifier field as the
    * item's URL. Returns a corrected copy for formatting and exporting. The saved item is
@@ -1127,6 +1136,7 @@ ${fragment}
     mergeDuplicates,
     mergeKeepIndex,
     SOURCE_TYPES,
+    typeLabel,
     validateBackup,
     citationProblem,
     canonicalStyleId,

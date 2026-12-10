@@ -85,6 +85,11 @@ let intextMode = 'parenthetical';
 let currentProjectId = 'default';
 let existingCitationId = null; // set when page already in library
 let noDateActive = false; // the "n.d." button is on
+
+// Menus say whether they are open, close with Escape, and move with the arrow keys
+// (popup.js is a module, so the page is parsed by the time this runs)
+ibidManageMenu($('#btn-settings'), $('#quick-settings'));
+ibidManageMenu($('#style-picker-btn'), $('#style-picker-dropdown'));
 let _lookupSeq = 0;  // a new page or rescan makes earlier automatic lookups stale
 let _userEdits = 0;  // counts the user's typing in the form
 
@@ -228,9 +233,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       chrome.storage.local.set({ theme });
       applyTheme(theme);
       for (const b of $$('.qs-theme')) {
-        b.className = 'qs-theme flex-1 text-[10px] py-1 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-600 transition-colors';
+        b.className = 'qs-theme flex-1 text-[11px] py-1 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-600 transition-colors';
       }
-      btn.className = 'qs-theme flex-1 text-[10px] py-1 bg-saffron-500 text-zinc-900';
+      btn.className = 'qs-theme flex-1 text-[11px] py-1 bg-saffron-500 text-zinc-900';
     });
   }
 
@@ -244,16 +249,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   // In-text toggle — P (parenthetical) / N (narrative)
   $('#btn-parenthetical').addEventListener('click', async () => {
     intextMode = 'parenthetical';
-    $('#btn-parenthetical').setAttribute('class', 'text-[9px] px-1.5 py-0.5 bg-saffron-500 text-zinc-900');
-    $('#btn-narrative').setAttribute('class', 'text-[9px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+    $('#btn-parenthetical').setAttribute('class', 'text-[11px] px-2 py-0.5 bg-saffron-500 text-zinc-900');
+    $('#btn-narrative').setAttribute('class', 'text-[11px] px-2 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+    $('#btn-parenthetical').setAttribute('aria-pressed', 'true');
+    $('#btn-narrative').setAttribute('aria-pressed', 'false');
     const item = buildCslItem();
     const intext = await CitationFormatter.formatIntext(item, currentStyle, false);
     if (intext) $('#intext-preview').textContent = intext;
   });
   $('#btn-narrative').addEventListener('click', async () => {
     intextMode = 'narrative';
-    $('#btn-narrative').setAttribute('class', 'text-[9px] px-1.5 py-0.5 bg-saffron-500 text-zinc-900');
-    $('#btn-parenthetical').setAttribute('class', 'text-[9px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+    $('#btn-narrative').setAttribute('class', 'text-[11px] px-2 py-0.5 bg-saffron-500 text-zinc-900');
+    $('#btn-parenthetical').setAttribute('class', 'text-[11px] px-2 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+    $('#btn-narrative').setAttribute('aria-pressed', 'true');
+    $('#btn-parenthetical').setAttribute('aria-pressed', 'false');
     const item = buildCslItem();
     const intext = await CitationFormatter.formatIntext(item, currentStyle, true);
     if (intext) $('#intext-preview').textContent = intext;
@@ -461,7 +470,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             icon: '📄',
             title: 'PDF Detected',
             message: doi
-              ? `DOI found: <code class="text-[10px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${doi}</code>`
+              ? `DOI found: <code class="text-[11px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${doi}</code>`
               : `No DOI in URL. Scan the PDF to extract metadata, or enter details manually.`,
             buttons: pdfButtons,
           });
@@ -1531,9 +1540,9 @@ function setDateHint(type, msg) {
   const el = $('#date-hint');
   el.classList.remove('hidden');
   if (type === 'warn') {
-    el.setAttribute('class', 'mt-0.5 text-[10px] text-amber-600 dark:text-amber-400');
+    el.setAttribute('class', 'mt-0.5 text-[11px] text-amber-600 dark:text-amber-400');
   } else {
-    el.setAttribute('class', 'mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-500');
+    el.setAttribute('class', 'mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-500');
   }
   el.textContent = msg;
 }
@@ -1735,10 +1744,10 @@ function updateConfidence(type) {
   const el = $('#confidence');
   if (confidence) {
     el.textContent = confidence;
-    el.className = 'text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-400';
+    el.className = 'text-[11px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-400';
   } else {
     el.textContent = 'manual';
-    el.className = 'text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400';
+    el.className = 'text-[11px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400';
   }
 }
 
@@ -1796,6 +1805,8 @@ $('#style-picker-btn').addEventListener('click', (e) => {
     $('#style-search-input').value = '';
     $('#style-search-input').focus();
     renderStyleList('');
+    // The list opens inside the scrolling form: bring all of it into view
+    dd.scrollIntoView({ block: 'nearest' });
   }
 });
 
@@ -1834,7 +1845,7 @@ function renderStyleList(query) {
 
   // Recent section (only if no search query)
   if (!query && recent.length > 0) {
-    html += `<div class="px-2.5 py-1 text-[9px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">Recent</div>`;
+    html += `<div class="px-2.5 py-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">Recent</div>`;
     html += recent.map(s => styleItemHtml(s, true)).join('');
     html += `<div class="border-t border-zinc-100 dark:border-zinc-700"></div>`;
   }
@@ -1848,19 +1859,19 @@ function renderStyleList(query) {
       groups[g].push(s);
     }
     const sortedGroups = Object.keys(groups).sort();
-    html += `<div class="px-2.5 py-1 text-[9px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">All Styles (${allStyles.length})</div>`;
+    html += `<div class="px-2.5 py-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">All Styles (${allStyles.length})</div>`;
     for (const g of sortedGroups) {
-      html += `<div class="px-2.5 py-0.5 text-[9px] font-medium text-zinc-500 dark:text-zinc-400 bg-zinc-50/50 dark:bg-zinc-900/30">${IbidUtils.escapeHtml(g)}</div>`;
+      html += `<div class="px-2.5 py-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 bg-zinc-50/50 dark:bg-zinc-900/30">${IbidUtils.escapeHtml(g)}</div>`;
       html += groups[g].map(s => styleItemHtml(s, false)).join('');
     }
   } else {
     if (filtered.length === 0) {
       html += `<div class="px-3 py-2 text-center text-xs text-zinc-500 dark:text-zinc-400">No bundled styles match "${IbidUtils.escapeHtml(query)}"</div>`;
-      html += `<div id="popup-remote-results"><div class="px-3 py-2 text-[10px] text-zinc-500 dark:text-zinc-400 text-center">Searching 2600+ CSL styles online...</div></div>`;
+      html += `<div id="popup-remote-results"><div class="px-3 py-2 text-[11px] text-zinc-500 dark:text-zinc-400 text-center">Searching 2600+ CSL styles online...</div></div>`;
       // Async remote search
       searchRemotePopup(query);
     } else {
-      html += `<div class="px-2.5 py-1 text-[9px] text-zinc-500 dark:text-zinc-400">${filtered.length} result${filtered.length !== 1 ? 's' : ''}</div>`;
+      html += `<div class="px-2.5 py-1 text-[11px] text-zinc-500 dark:text-zinc-400">${filtered.length} result${filtered.length !== 1 ? 's' : ''}</div>`;
       html += filtered.map(s => styleItemHtml(s, false)).join('');
     }
   }
@@ -1909,12 +1920,12 @@ async function searchRemotePopup(query) {
       container.innerHTML = `<div class="px-3 py-3 text-center text-xs text-zinc-500 dark:text-zinc-400">No styles found for "${IbidUtils.escapeHtml(query)}"</div>`;
       return;
     }
-    let html = `<div class="px-2.5 py-1 text-[9px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50">Online (${res.styles.length} results)</div>`;
+    let html = `<div class="px-2.5 py-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50">Online (${res.styles.length} results)</div>`;
     for (const s of res.styles) {
       if (allStyles.find(ls => ls.id === s.id)) continue;
       html += `<button class="download-style-btn w-full text-left px-3 py-1.5 text-xs flex items-center justify-between gap-1 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 text-zinc-700 dark:text-zinc-300 transition-colors" data-id="${IbidUtils.escapeHtml(s.id)}" data-name="${IbidUtils.escapeHtml(s.name)}">
         <span class="truncate">${IbidUtils.escapeHtml(s.name)}</span>
-        <span class="text-[9px] px-1 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 shrink-0">download</span>
+        <span class="text-[11px] px-1 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 shrink-0">download</span>
       </button>`;
     }
     container.innerHTML = html;
@@ -1929,7 +1940,7 @@ function styleItemHtml(s, isRecent) {
   const isActive = s.id === IbidUtils.canonicalStyleId(currentStyle);
   return `<button class="style-item w-full text-left px-3 py-1.5 text-xs flex items-center justify-between gap-1 transition-colors ${isActive ? 'bg-saffron-50 dark:bg-saffron-900/20 text-saffron-700 dark:text-saffron-400 font-medium' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50 text-zinc-700 dark:text-zinc-300'}" data-id="${IbidUtils.escapeHtml(s.id)}" data-name="${IbidUtils.escapeHtml(s.name)}">
     <span class="truncate">${IbidUtils.escapeHtml(s.name)}</span>
-    <span class="text-[9px] px-1 py-0.5 rounded shrink-0 ${isActive ? 'bg-saffron-200 dark:bg-saffron-800 text-saffron-700 dark:text-saffron-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'}">${IbidUtils.escapeHtml(s.field || 'generic')}</span>
+    <span class="text-[11px] px-1 py-0.5 rounded shrink-0 ${isActive ? 'bg-saffron-200 dark:bg-saffron-800 text-saffron-700 dark:text-saffron-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'}">${IbidUtils.escapeHtml(s.field || 'generic')}</span>
   </button>`;
 }
 
@@ -2158,7 +2169,7 @@ async function rescanPage() {
       showActionCard({
         icon: '📄',
         title: 'Rescan PDF',
-        message: doi ? `DOI: <code class="text-[10px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${doi}</code>` : 'Choose how to extract metadata.',
+        message: doi ? `DOI: <code class="text-[11px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${doi}</code>` : 'Choose how to extract metadata.',
         buttons: pdfButtons,
       });
       return;
@@ -2394,9 +2405,9 @@ function updateStyleSource(source) {
     : 'Picking a style changes your default style';
   badge.classList.remove('hidden');
   if (source === 'Project') {
-    badge.className = 'text-[10px] font-medium px-1.5 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400';
+    badge.className = 'text-[11px] font-medium px-1.5 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400';
   } else {
-    badge.className = 'text-[10px] font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400';
+    badge.className = 'text-[11px] font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400';
   }
 }
 
@@ -2474,25 +2485,13 @@ async function loadQuickSettings() {
   applyTheme(theme);
   for (const btn of $$('.qs-theme')) {
     if (btn.dataset.theme === theme) {
-      btn.className = 'qs-theme flex-1 text-[10px] py-1 bg-saffron-500 text-zinc-900';
+      btn.className = 'qs-theme flex-1 text-[11px] py-1 bg-saffron-500 text-zinc-900';
     } else {
-      btn.className = 'qs-theme flex-1 text-[10px] py-1 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-600 transition-colors';
+      btn.className = 'qs-theme flex-1 text-[11px] py-1 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-600 transition-colors';
     }
   }
 }
 
 function applyTheme(theme) {
-  const html = document.documentElement;
-  if (theme === 'dark') {
-    html.classList.add('dark');
-  } else if (theme === 'light') {
-    html.classList.remove('dark');
-  } else {
-    // system — follow prefers-color-scheme
-    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      html.classList.add('dark');
-    } else {
-      html.classList.remove('dark');
-    }
-  }
+  window.IbidTheme?.apply(theme); // shared/theme.js: follows the system setting while open
 }

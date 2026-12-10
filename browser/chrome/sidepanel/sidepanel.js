@@ -43,6 +43,35 @@ async function readWithRef(ref) {
 // Tab switching
 // ---------------------------------------------------------------------------
 
+// Modals close with Escape and keep focus inside; menus say whether they are open
+ibidManageModal($('#tag-modal'), { label: 'Manage tags' });
+ibidManageModal($('#dupe-modal'), { label: 'Find duplicates' });
+ibidManageModal($('#edit-panel'), { label: 'Edit citation', close: () => $('#edit-cancel')?.click() });
+ibidManageMenu($('#sp-settings-btn'), $('#sp-settings-dropdown'));
+ibidManageMenu($('#btn-project-actions'), $('#project-actions-menu'));
+
+// Tabs: screen readers hear which one is selected, whichever code switched it, and the arrow
+// keys move between them
+const tabObserver = new MutationObserver(() => {
+  for (const b of $$('.tab-btn')) {
+    const on = b.classList.contains('active');
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
+});
+for (const btn of $$('.tab-btn')) tabObserver.observe(btn, { attributes: true, attributeFilter: ['class'] });
+$('[role="tablist"]')?.addEventListener('keydown', (e) => {
+  const tabs = [...$$('.tab-btn')];
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  const tab = tabs[(next + tabs.length) % tabs.length];
+  tab.focus();
+  tab.click();
+});
+
 for (const btn of $$('.tab-btn')) {
   btn.addEventListener('click', () => {
     for (const b of $$('.tab-btn')) {
@@ -79,6 +108,8 @@ async function loadCitations() {
 }
 
 function populateProjectFilter(projects) {
+  projectNames.clear();
+  for (const p of projects || []) if (p?.id) projectNames.set(p.id, p.name || '');
   const sel = $('#lib-project-filter');
   const current = sel.value;
   sel.innerHTML = '<option value="all">All Projects</option><option value="default">My Bibliography</option>';
@@ -224,12 +255,31 @@ function renderCitations(citations) {
   destroyPreviewPickers(); // their rows are about to be replaced
 
   if (citations.length === 0) {
-    const hasFilters = activeChips.size > 0 || $('#lib-project-filter').value !== 'all' || $('#search').value;
+    const project = $('#lib-project-filter').value;
+    const hasFilters = activeChips.size > 0 || activeTagFilters.size > 0 || project !== 'all' || $('#search').value;
+    const saved = allCitations.filter((c) => c && typeof c === 'object').length;
+    const action = (id, text) => `<button type="button" data-empty-action="${id}" class="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-600 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:border-saffron-500 hover:text-saffron-700 dark:hover:text-saffron-400 transition-colors">${text}</button>`;
+    let message, detail, actions;
+    if (hasFilters && saved) {
+      message = 'No citations match your filters.';
+      detail = project !== 'all' && !$('#search').value && !activeChips.size && !activeTagFilters.size
+        ? `This project is empty. ${saved} citation${saved === 1 ? ' is' : 's are'} saved in other projects.`
+        : `${saved} citation${saved === 1 ? ' is' : 's are'} in your library.`;
+      actions = action('clear', 'Clear filters');
+    } else {
+      message = 'No citations yet.';
+      detail = 'Click the Ibid icon on any page to cite it, or add one here.';
+      actions = action('manual', 'Add by hand') + action('import', 'Import a file');
+    }
     list.innerHTML = `
       <div class="px-4 py-8 text-center text-zinc-500 dark:text-zinc-400">
-        <p>${hasFilters ? 'No citations match your filters.' : 'No citations yet.'}</p>
-        <p class="text-xs mt-1">${hasFilters ? 'Try clearing some filters.' : 'Click the Ibid icon on any page to start citing.'}</p>
+        <p class="text-zinc-700 dark:text-zinc-200">${message}</p>
+        <p class="text-xs mt-1">${esc(detail)}</p>
+        <div class="flex justify-center gap-2 mt-3">${actions}</div>
       </div>`;
+    list.querySelector('[data-empty-action="clear"]')?.addEventListener('click', () => $('#btn-clear-filters').click());
+    list.querySelector('[data-empty-action="manual"]')?.addEventListener('click', () => $('#btn-add-manual').click());
+    list.querySelector('[data-empty-action="import"]')?.addEventListener('click', () => $('[data-tab="import"]').click());
     return;
   }
 
@@ -273,41 +323,61 @@ async function changeLibrary(change, options) {
   return next;
 }
 
+const projectNames = new Map(); // project id → name, for the row's "In …" line
+
+/** The date a row shows: the year, or the full date for sources read by date (web, news). */
+function rowDate(item) {
+  const parts = item.issued?.['date-parts']?.[0];
+  if (!Array.isArray(parts) || !parts[0]) return item.issued?.literal || '';
+  if (!['webpage', 'post', 'post-weblog', 'article-newspaper', 'article-magazine'].includes(item.type) || parts.length < 2) {
+    return String(parts[0]);
+  }
+  const d = new Date(Date.UTC(parts[0], (parts[1] || 1) - 1, parts[2] || 1));
+  return d.toLocaleDateString(undefined, parts.length >= 3
+    ? { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }
+    : { year: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+
 function renderCitationRow(item) {
       const ref = esc(refOf(item));
       const authors = (Array.isArray(item.author) ? item.author : [])
         .map((a) => a?.family || a?.literal || '')
         .filter(Boolean)
         .join(', ');
-      const year = item.issued?.['date-parts']?.[0]?.[0] || '';
-      const typeLabel = String(item.type || 'webpage').replace(/[-_]/g, ' ');
+      const typeLabel = IbidUtils.typeLabel(item.type);
       const isSelected = selectedRefs.has(refOf(item));
       const isStarred = item._starred;
+      const title = item.title || 'Untitled';
+      const date = rowDate(item);
+      // Which project, when the list shows every project
+      const projectId = item._projectIds?.[0] || item._project || 'default';
+      const projectName = $('#lib-project-filter').value === 'all' && projectId !== 'default' ? projectNames.get(projectId) : '';
 
       return `
         <div class="citation-row" data-ref="${ref}">
           <div class="px-3 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer transition-colors ${isSelected ? 'bg-saffron-50 dark:bg-saffron-900/10' : ''}">
             <div class="flex items-start gap-2">
-              <input type="checkbox" class="cite-select mt-1 rounded text-saffron-700 dark:text-saffron-400 focus:ring-saffron-500 shrink-0" data-ref="${ref}" ${isSelected ? 'checked' : ''}>
-              <div class="min-w-0 flex-1 btn-preview-toggle" data-ref="${ref}">
-                <div class="flex items-center gap-1.5">
-                  <span class="text-[9px] px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 uppercase shrink-0">${esc(typeLabel)}</span>
-                  <p class="font-medium text-sm truncate">${esc(item.title || 'Untitled')}</p>
-                </div>
-                <p class="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">${esc(authors)}${esc(authors && year ? ' (' + year + ')' : year)}</p>
-                ${(Array.isArray(item._tags) && item._tags.length) ? `<div class="flex gap-0.5 mt-0.5 flex-wrap">${getCitationTags(item)}</div>` : ''}
-              </div>
+              <input type="checkbox" class="cite-select mt-1 rounded text-saffron-700 dark:text-saffron-400 focus:ring-saffron-500 shrink-0" data-ref="${ref}" ${isSelected ? 'checked' : ''} aria-label="Select ${esc(title)}">
+              <button type="button" class="min-w-0 flex-1 text-left btn-preview-toggle rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-saffron-500" data-ref="${ref}" aria-expanded="false" title="Show the formatted citation">
+                <span class="block font-medium text-sm leading-snug line-clamp-2 break-words">${esc(title)}</span>
+                <span class="flex items-center gap-1.5 mt-0.5 min-w-0">
+                  <span class="text-[11px] px-1 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 shrink-0">${esc(typeLabel)}</span>
+                  <span class="text-xs text-zinc-500 dark:text-zinc-400 truncate">${esc(authors)}${esc(authors && date ? ' (' + date + ')' : date)}</span>
+                </span>
+                ${projectName ? `<span class="block text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">In ${esc(projectName)}</span>` : ''}
+                ${(Array.isArray(item._tags) && item._tags.length) ? `<span class="flex gap-0.5 mt-0.5 flex-wrap">${getCitationTags(item)}</span>` : ''}
+              </button>
               <div class="flex items-center gap-0.5 shrink-0">
-                ${IbidUtils.visitUrl(item) ? `<button class="btn-visit-source p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-blue-500 transition-colors" data-url="${esc(IbidUtils.visitUrl(item))}" title="Visit source">
+                ${IbidUtils.visitUrl(item) ? `<button class="btn-visit-source p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-blue-500 transition-colors" data-url="${esc(IbidUtils.visitUrl(item))}" title="Visit source" aria-label="Visit source">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                 </button>` : ''}
-                <button class="btn-edit-cite p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-saffron-500 transition-colors" data-ref="${ref}" title="Edit">
+                <button class="btn-edit-cite p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-saffron-500 transition-colors" data-ref="${ref}" title="Edit" aria-label="Edit ${esc(title)}">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                 </button>
-              <button class="btn-star p-1 rounded transition-colors ${isStarred ? 'text-saffron-700 dark:text-saffron-400' : 'text-zinc-500 dark:text-zinc-400 hover:text-saffron-600 dark:hover:text-saffron-400'}" data-ref="${ref}" title="${isStarred ? 'Unstar' : 'Star'}" aria-pressed="${isStarred}">
+              <button class="btn-star p-1 rounded transition-colors ${isStarred ? 'text-saffron-700 dark:text-saffron-400' : 'text-zinc-500 dark:text-zinc-400 hover:text-saffron-600 dark:hover:text-saffron-400'}" data-ref="${ref}" title="${isStarred ? 'Unstar' : 'Star'}" aria-label="Star ${esc(title)}" aria-pressed="${!!isStarred}">
                 <svg class="w-4 h-4" fill="${isStarred ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"/></svg>
               </button>
-              <button class="btn-delete p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-red-500 transition-colors" data-ref="${ref}" title="Delete">
+              <button class="btn-delete p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-red-500 transition-colors" data-ref="${ref}" title="Delete" aria-label="Delete ${esc(title)}">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12"/></svg>
               </button>
             </div>
@@ -317,18 +387,18 @@ function renderCitationRow(item) {
           <div class="cite-preview hidden bg-zinc-50 dark:bg-zinc-800/50 px-3 py-2 border-t border-zinc-100 dark:border-zinc-800" data-ref="${ref}">
             <div class="flex items-center gap-2 mb-1.5">
               <div class="preview-style-picker shrink-0" style="min-width:140px;max-width:180px"></div>
-              <span class="text-[9px] text-zinc-500 dark:text-zinc-400 flex-1">Preview</span>
-              <button class="preview-copy-bib text-[9px] text-saffron-700 dark:text-saffron-400 hover:text-saffron-800 font-medium" data-ref="${ref}">Copy Bib</button>
+              <span class="text-[11px] text-zinc-500 dark:text-zinc-400 flex-1">Preview</span>
+              <button class="preview-copy-bib text-[11px] text-saffron-700 dark:text-saffron-400 hover:text-saffron-800 font-medium" data-ref="${ref}">Copy Bib</button>
             </div>
             <div class="preview-bib-output text-[11px] leading-relaxed text-zinc-700 dark:text-zinc-300 mb-1.5 pb-1.5 border-b border-zinc-200 dark:border-zinc-700 select-all"><span class="text-zinc-500 dark:text-zinc-400 italic">Loading preview...</span></div>
             <div class="flex items-center gap-1.5">
-              <span class="text-[8px] text-zinc-500 dark:text-zinc-400 uppercase tracking-wider shrink-0">In-text</span>
+              <span class="text-[11px] text-zinc-500 dark:text-zinc-400 uppercase tracking-wider shrink-0">In-text</span>
               <div class="inline-flex rounded overflow-hidden border border-zinc-200 dark:border-zinc-600 shrink-0">
-                <button class="preview-pn-btn text-[8px] px-1.5 py-0.5 bg-saffron-500 text-zinc-900" data-ref="${ref}" data-mode="parenthetical">P</button>
-                <button class="preview-pn-btn text-[8px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300" data-ref="${ref}" data-mode="narrative">N</button>
+                <button class="preview-pn-btn text-[11px] px-1.5 py-0.5 bg-saffron-500 text-zinc-900" data-ref="${ref}" data-mode="parenthetical" aria-label="Parenthetical, (Author, Year)" aria-pressed="true" title="Parenthetical: (Author, Year)">P</button>
+                <button class="preview-pn-btn text-[11px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300" data-ref="${ref}" data-mode="narrative" aria-label="Narrative, Author (Year)" aria-pressed="false" title="Narrative: Author (Year)">N</button>
               </div>
               <div class="preview-intext-output text-[11px] text-zinc-500 dark:text-zinc-400 select-all flex-1"><span class="text-zinc-500 dark:text-zinc-400 italic">...</span></div>
-              <button class="preview-copy-intext text-[8px] px-2 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 hover:bg-saffron-200 dark:hover:bg-saffron-900/50 font-medium shrink-0 transition-colors" data-ref="${ref}">Copy</button>
+              <button class="preview-copy-intext text-[11px] px-2 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 hover:bg-saffron-200 dark:hover:bg-saffron-900/50 font-medium shrink-0 transition-colors" data-ref="${ref}">Copy</button>
             </div>
           </div>
         </div>`;
@@ -376,6 +446,7 @@ async function openPreview(ref) {
   }
   const wasHidden = preview.classList.contains('hidden');
   preview.classList.toggle('hidden');
+  for (const t of $$('.btn-preview-toggle')) t.setAttribute('aria-expanded', String(t.dataset.ref === ref && wasHidden));
   if (!wasHidden || preview.dataset.rendered) return;
 
   // First open: create the style picker and render with the entry's style
@@ -473,8 +544,9 @@ async function setPreviewMode(ref, mode) {
   if (!item || !preview) return;
   for (const b of preview.querySelectorAll('.preview-pn-btn')) {
     b.setAttribute('class', b.dataset.mode === mode
-      ? 'preview-pn-btn text-[8px] px-1.5 py-0.5 bg-saffron-500 text-zinc-900'
-      : 'preview-pn-btn text-[8px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+      ? 'preview-pn-btn text-[11px] px-1.5 py-0.5 bg-saffron-500 text-zinc-900'
+      : 'preview-pn-btn text-[11px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+    b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
   }
   const intext = await CitationFormatter.formatIntext(item, previewStyle(ref), mode === 'narrative');
   preview.querySelector('.preview-intext-output').textContent = intext;
@@ -629,7 +701,7 @@ async function openEditPanel(ref) {
       <div class="px-2 py-1.5 rounded bg-zinc-50 dark:bg-zinc-800 text-xs border-l-2 border-saffron-400 flex items-start justify-between gap-1">
         <div class="min-w-0">
           <p class="italic text-zinc-600 dark:text-zinc-300">"${esc(text.length > 100 ? text.slice(0, 100) + '...' : text)}"</p>
-          <p class="text-[9px] text-zinc-500 dark:text-zinc-400 mt-0.5">${q?.timestamp ? new Date(q.timestamp).toLocaleDateString() : ''}</p>
+          <p class="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">${q?.timestamp ? new Date(q.timestamp).toLocaleDateString() : ''}</p>
         </div>
         <button class="btn-delete-quote shrink-0 text-zinc-500 dark:text-zinc-400 hover:text-red-500" data-index="${i}" aria-label="Delete quote">
           <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12"/></svg>
@@ -1080,13 +1152,13 @@ function renderPreviewList(entries) {
       const year = item.issued?.['date-parts']?.[0]?.[0] || '';
       const typeLabel = (item.type || 'document').replace(/-/g, ' ');
       const doi = item.DOI || item.doi || '';
-      const doiLink = doi ? `<a href="https://doi.org/${esc(doi)}" target="_blank" class="text-[9px] text-saffron-700 dark:text-saffron-400 hover:text-saffron-700 truncate block" title="${esc(doi)}">doi:${esc(doi)}</a>` : '';
+      const doiLink = doi ? `<a href="https://doi.org/${esc(doi)}" target="_blank" class="text-[11px] text-saffron-700 dark:text-saffron-400 hover:text-saffron-700 truncate block" title="${esc(doi)}">doi:${esc(doi)}</a>` : '';
       return `
         <label class="flex items-start gap-2 px-2 py-2 rounded hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer">
           <input type="checkbox" class="import-checkbox mt-0.5 rounded text-saffron-700 dark:text-saffron-400 focus:ring-saffron-500" data-index="${i}" checked>
           <div class="min-w-0 flex-1">
             <p class="text-sm font-medium truncate">${esc(item.title || 'Untitled')}</p>
-            <p class="text-[10px] text-zinc-500 dark:text-zinc-400 truncate"><span class="uppercase bg-zinc-100 dark:bg-zinc-800 dark:text-zinc-400 px-1 rounded">${esc(typeLabel)}</span> ${esc(authors)}${year ? ` (${esc(year)})` : ''}</p>
+            <p class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate"><span class="uppercase bg-zinc-100 dark:bg-zinc-800 dark:text-zinc-400 px-1 rounded">${esc(typeLabel)}</span> ${esc(authors)}${year ? ` (${esc(year)})` : ''}</p>
             ${doiLink}
           </div>
         </label>`;
@@ -1382,7 +1454,7 @@ function renderTagFilters() {
   row.classList.remove('hidden');
   chips.innerHTML = allTags.map(t => {
     const active = activeTagFilters.has(t.name);
-    return `<button class="tag-filter-chip inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border transition-colors ${active ? 'border-saffron-600 text-zinc-900 dark:text-zinc-50 bg-saffron-100 dark:bg-saffron-900/40' : 'border-zinc-300 dark:border-zinc-600 text-zinc-600 dark:text-zinc-300 hover:border-saffron-500'}" data-tag="${esc(t.name)}" aria-pressed="${active}"><span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:${IbidUtils.safeColor(t.color)}"></span>${esc(t.name)}</button>`;
+    return `<button class="tag-filter-chip inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium border transition-colors ${active ? 'border-saffron-600 text-zinc-900 dark:text-zinc-50 bg-saffron-100 dark:bg-saffron-900/40' : 'border-zinc-300 dark:border-zinc-600 text-zinc-600 dark:text-zinc-300 hover:border-saffron-500'}" data-tag="${esc(t.name)}" aria-pressed="${active}"><span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:${IbidUtils.safeColor(t.color)}"></span>${esc(t.name)}</button>`;
   }).join('');
 
   for (const btn of chips.querySelectorAll('.tag-filter-chip')) {
@@ -1461,10 +1533,10 @@ function renderTagList() {
       <div class="flex items-center gap-2 min-w-0">
         <input type="color" class="tag-color w-4 h-4 p-0 border-0 rounded-full cursor-pointer bg-transparent" value="${esc(IbidUtils.safeColor(t.color))}" data-id="${esc(t.id)}" aria-label="Colour of ${esc(t.name)}">
         <span class="text-xs truncate">${esc(t.name)}</span>
-        <span class="text-[10px] text-zinc-500 dark:text-zinc-400">${count(t.name)}</span>
+        <span class="text-[11px] text-zinc-500 dark:text-zinc-400">${count(t.name)}</span>
       </div>
       <div class="flex items-center gap-1 shrink-0">
-        <button class="btn-rename-tag text-[10px] px-1.5 py-0.5 rounded text-zinc-600 dark:text-zinc-300 hover:text-saffron-700 dark:hover:text-saffron-400" data-id="${esc(t.id)}">Rename</button>
+        <button class="btn-rename-tag text-[11px] px-1.5 py-0.5 rounded text-zinc-600 dark:text-zinc-300 hover:text-saffron-700 dark:hover:text-saffron-400" data-id="${esc(t.id)}">Rename</button>
         <button class="btn-delete-tag p-0.5 text-zinc-500 dark:text-zinc-400 hover:text-red-600 transition-colors" data-id="${esc(t.id)}" aria-label="Delete ${esc(t.name)}" title="Delete tag">
           <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
@@ -1527,7 +1599,7 @@ function getCitationTags(item) {
     const tagDef = allTags.find(td => td.name === t);
     const color = IbidUtils.safeColor(tagDef?.color);
     // The tag's colour is a dot: a colour the user picks can't be relied on to be readable as text
-    return `<span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"><span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:${color}"></span>${esc(t)}</span>`;
+    return `<span class="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"><span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:${color}"></span>${esc(t)}</span>`;
   }).join('');
 }
 
@@ -1610,9 +1682,9 @@ function scanDuplicates() {
       const keepPos = IbidUtils.mergeKeepIndex(g.items, g.items.map((_, i) => i)); // the entry a merge keeps
       return `
       <div class="mb-4 border border-zinc-200 dark:border-zinc-700 rounded-lg overflow-hidden">
-        <div class="px-3 py-1.5 bg-amber-50 dark:bg-amber-900/10 text-[10px] font-medium text-amber-700 dark:text-amber-400 flex items-center justify-between">
+        <div class="px-3 py-1.5 bg-amber-50 dark:bg-amber-900/10 text-[11px] font-medium text-amber-700 dark:text-amber-400 flex items-center justify-between">
           <span>Group ${gi + 1}: ${esc(g.reason)} (${g.items.length} items)</span>
-          <button class="btn-merge-group text-[10px] px-2 py-0.5 rounded bg-saffron-500 text-zinc-900 hover:bg-saffron-600" data-group="${gi}">Merge</button>
+          <button class="btn-merge-group text-[11px] px-2 py-0.5 rounded bg-saffron-500 text-zinc-900 hover:bg-saffron-600" data-group="${gi}">Merge</button>
         </div>
         ${g.items.map((item, ii) => {
           const authors = (Array.isArray(item.author) ? item.author : []).map(a => a?.family || a?.literal || '').filter(Boolean).join(', ');
@@ -1623,15 +1695,15 @@ function scanDuplicates() {
             <div class="px-3 py-2 border-t border-zinc-100 dark:border-zinc-800 flex items-start gap-2 ${isKept ? 'bg-emerald-50/50 dark:bg-emerald-900/5' : ''}">
               <div class="min-w-0 flex-1">
                 <p class="text-xs font-medium truncate">${esc(item.title || 'Untitled')}</p>
-                <p class="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">${esc(authors)}${year ? ` (${esc(year)})` : ''}</p>
-                <p class="text-[10px] text-zinc-500 dark:text-zinc-400">${fields}/6 fields filled${isKept ? ' — kept when merging' : ''}</p>
+                <p class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">${esc(authors)}${year ? ` (${esc(year)})` : ''}</p>
+                <p class="text-[11px] text-zinc-500 dark:text-zinc-400">${fields}/6 fields filled${isKept ? ' — kept when merging' : ''}</p>
               </div>
-              <button class="btn-delete-dupe text-[10px] px-1.5 py-0.5 rounded border border-red-200 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30" data-group="${gi}" data-item="${ii}">Remove</button>
+              <button class="btn-delete-dupe text-[11px] px-1.5 py-0.5 rounded border border-red-200 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30" data-group="${gi}" data-item="${ii}">Remove</button>
             </div>`;
         }).join('')}
       </div>`;
     }).join('')}
-    <p class="text-[10px] text-zinc-500 dark:text-zinc-400">Merging keeps the most complete entry, fills its gaps from the others, and keeps every tag, project, note, quote and star.</p>
+    <p class="text-[11px] text-zinc-500 dark:text-zinc-400">Merging keeps the most complete entry, fills its gaps from the others, and keeps every tag, project, note, quote and star.</p>
   `;
 
   for (const btn of content.querySelectorAll('.btn-merge-group')) {
@@ -1763,8 +1835,8 @@ async function initSidepanelSettings() {
   if (prefs.spCopyFormat) {
     $('#sp-pref-copy-format').value = prefs.spCopyFormat;
   }
-  // Theme: use sidepanel's own preference, or fall back to popup's global theme
-  const activeTheme = prefs.spTheme || prefs.theme || 'system';
+  // Theme: the shared setting; an older side panel's own `spTheme` only if there is none
+  const activeTheme = prefs.theme || prefs.spTheme || 'system';
   $('#sp-pref-theme').value = activeTheme;
   applyTheme(activeTheme);
 
@@ -1810,18 +1882,7 @@ async function initSidepanelSettings() {
 }
 
 function applyTheme(theme) {
-  if (theme === 'dark') {
-    document.documentElement.classList.add('dark');
-  } else if (theme === 'light') {
-    document.documentElement.classList.remove('dark');
-  } else {
-    // System
-    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
-  }
+  window.IbidTheme?.apply(theme); // shared/theme.js: follows the system setting while open
 }
 
 // ---------------------------------------------------------------------------

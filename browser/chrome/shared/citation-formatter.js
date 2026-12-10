@@ -425,13 +425,13 @@ const CitationFormatter = (() => {
     const wrapper = document.createElement('div');
     wrapper.className = 'relative';
     wrapper.innerHTML = `
-      <button class="sp-btn w-full px-2 py-1 rounded border border-zinc-200 dark:border-zinc-600 bg-white dark:bg-zinc-700 text-[10px] text-left flex items-center justify-between gap-1 hover:border-saffron-400 transition-colors cursor-pointer" type="button">
+      <button class="sp-btn w-full px-2 py-1 rounded border border-zinc-200 dark:border-zinc-600 bg-white dark:bg-zinc-700 text-[11px] text-left flex items-center justify-between gap-1 hover:border-saffron-400 transition-colors cursor-pointer" type="button">
         <span class="sp-label truncate">${esc(getName(selectedId))}</span>
         <svg class="w-3 h-3 shrink-0 text-zinc-500 dark:text-zinc-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
       </button>
       <div class="sp-dropdown hidden absolute left-0 right-0 ${posClass} bg-white dark:bg-zinc-800 rounded-lg border border-zinc-200 dark:border-zinc-700 shadow-lg z-[60] overflow-hidden" style="min-width:200px">
         <div class="p-1.5 border-b border-zinc-100 dark:border-zinc-700">
-          <input class="sp-search w-full px-2 py-1 rounded border border-zinc-200 dark:border-zinc-600 bg-zinc-50 dark:bg-zinc-700 text-[10px] focus:ring-1 focus:ring-saffron-500 outline-none" type="text" placeholder="Search styles or enter CSL ID...">
+          <input class="sp-search w-full px-2 py-1 rounded border border-zinc-200 dark:border-zinc-600 bg-zinc-50 dark:bg-zinc-700 text-[11px] focus:ring-1 focus:ring-saffron-500 outline-none" type="text" placeholder="Search styles or enter CSL ID...">
         </div>
         <div class="sp-list max-h-[220px] overflow-y-auto"></div>
       </div>
@@ -463,7 +463,7 @@ const CitationFormatter = (() => {
 
       // Recent (only without search)
       if (!q && recent.length > 0) {
-        html += `<div class="px-2 py-0.5 text-[8px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">Recent</div>`;
+        html += `<div class="px-2 py-0.5 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">Recent</div>`;
         html += recent.map(s => itemHtml(s)).join('');
         html += `<div class="border-t border-zinc-100 dark:border-zinc-700"></div>`;
       }
@@ -475,18 +475,18 @@ const CitationFormatter = (() => {
           if (!groups[g]) groups[g] = [];
           groups[g].push(s);
         }
-        html += `<div class="px-2 py-0.5 text-[8px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">All Styles (${styles.length})</div>`;
+        html += `<div class="px-2 py-0.5 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">All Styles (${styles.length})</div>`;
         for (const g of Object.keys(groups).sort()) {
-          html += `<div class="px-2 py-0.5 text-[8px] font-medium text-zinc-500 dark:text-zinc-400 bg-zinc-50/50 dark:bg-zinc-900/30">${esc(g)}</div>`;
+          html += `<div class="px-2 py-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 bg-zinc-50/50 dark:bg-zinc-900/30">${esc(g)}</div>`;
           html += groups[g].map(s => itemHtml(s)).join('');
         }
       } else if (filtered.length === 0) {
-        html += `<div class="px-3 py-2 text-center text-[10px] text-zinc-500 dark:text-zinc-400">No bundled styles match "${esc(q)}"</div>`;
-        html += `<div class="sp-remote-results px-1 py-1"><div class="px-2 py-1 text-[9px] text-zinc-500 dark:text-zinc-400 text-center">Searching 2600+ CSL styles online...</div></div>`;
+        html += `<div class="px-3 py-2 text-center text-[11px] text-zinc-500 dark:text-zinc-400">No bundled styles match "${esc(q)}"</div>`;
+        html += `<div class="sp-remote-results px-1 py-1"><div class="px-2 py-1 text-[11px] text-zinc-500 dark:text-zinc-400 text-center">Searching 2600+ CSL styles online...</div></div>`;
         // Trigger async remote search
         searchRemote(q);
       } else {
-        html += `<div class="px-2 py-0.5 text-[8px] text-zinc-500 dark:text-zinc-400">${filtered.length} result${filtered.length !== 1 ? 's' : ''}</div>`;
+        html += `<div class="px-2 py-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">${filtered.length} result${filtered.length !== 1 ? 's' : ''}</div>`;
         html += filtered.map(s => itemHtml(s)).join('');
       }
 
@@ -541,31 +541,31 @@ const CitationFormatter = (() => {
         const container = listEl.querySelector('.sp-remote-results');
         if (!container) return;
         if (!res?.styles?.length) {
-          container.innerHTML = `<div class="px-2 py-2 text-[9px] text-zinc-500 dark:text-zinc-400 text-center">No styles found for "${esc(q)}"</div>`;
+          container.innerHTML = `<div class="px-2 py-2 text-[11px] text-zinc-500 dark:text-zinc-400 text-center">No styles found for "${esc(q)}"</div>`;
           return;
         }
-        let html = `<div class="px-2 py-0.5 text-[8px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50">Online (${res.styles.length} results)</div>`;
+        let html = `<div class="px-2 py-0.5 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50">Online (${res.styles.length} results)</div>`;
         for (const s of res.styles) {
           // Skip styles already in local list
           if (styles.find(ls => ls.id === s.id)) continue;
-          html += `<button class="sp-download w-full text-left px-2.5 py-1 text-[10px] flex items-center justify-between gap-1 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 text-zinc-700 dark:text-zinc-300 transition-colors" data-id="${esc(s.id)}" data-name="${esc(s.name)}" type="button">
+          html += `<button class="sp-download w-full text-left px-2.5 py-1 text-[11px] flex items-center justify-between gap-1 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 text-zinc-700 dark:text-zinc-300 transition-colors" data-id="${esc(s.id)}" data-name="${esc(s.name)}" type="button">
             <span class="truncate">${esc(s.name)}</span>
-            <span class="text-[8px] px-1 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 shrink-0">download</span>
+            <span class="text-[11px] px-1 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 shrink-0">download</span>
           </button>`;
         }
         container.innerHTML = html;
         bindDownloadButtons();
       } catch {
         const container = listEl.querySelector('.sp-remote-results');
-        if (container) container.innerHTML = `<div class="px-2 py-2 text-[9px] text-zinc-500 dark:text-zinc-400 text-center">Search unavailable offline</div>`;
+        if (container) container.innerHTML = `<div class="px-2 py-2 text-[11px] text-zinc-500 dark:text-zinc-400 text-center">Search unavailable offline</div>`;
       }
     }
 
     function itemHtml(s) {
       const active = s.id === IbidUtils.canonicalStyleId(selectedId);
-      return `<button class="sp-item w-full text-left px-2.5 py-1 text-[10px] flex items-center justify-between gap-1 transition-colors ${active ? 'bg-saffron-50 dark:bg-saffron-900/20 text-saffron-700 dark:text-saffron-400 font-medium' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50 text-zinc-700 dark:text-zinc-300'}" data-id="${esc(s.id)}" data-name="${esc(s.name)}" type="button">
+      return `<button class="sp-item w-full text-left px-2.5 py-1 text-[11px] flex items-center justify-between gap-1 transition-colors ${active ? 'bg-saffron-50 dark:bg-saffron-900/20 text-saffron-700 dark:text-saffron-400 font-medium' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50 text-zinc-700 dark:text-zinc-300'}" data-id="${esc(s.id)}" data-name="${esc(s.name)}" type="button">
         <span class="truncate">${esc(s.name)}</span>
-        <span class="text-[8px] px-1 py-0.5 rounded shrink-0 ${active ? 'bg-saffron-200 dark:bg-saffron-800 text-saffron-700 dark:text-saffron-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'}">${esc(s.field || 'generic')}</span>
+        <span class="text-[11px] px-1 py-0.5 rounded shrink-0 ${active ? 'bg-saffron-200 dark:bg-saffron-800 text-saffron-700 dark:text-saffron-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'}">${esc(s.field || 'generic')}</span>
       </button>`;
     }
 

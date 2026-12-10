@@ -126,6 +126,9 @@ function measure() {
     const paint = cs.stroke && cs.stroke !== 'none' ? cs.stroke : cs.fill;
     checkGraphic(svg, paint, host.getAttribute('title') || host.getAttribute('aria-label') || 'icon button', 'icon');
   }
+  // Outlines are measured at rest: a focused field shows its focus ring instead (that is
+  // WCAG 2.4.7, not 1.4.11), so take focus away first.
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
   for (const el of document.querySelectorAll('input:not([type=hidden]):not([type=color]):not([type=range]),textarea,select')) {
     if (!visible(el)) continue;
     const fill = parse(getComputedStyle(el).backgroundColor);

@@ -113,7 +113,7 @@ test.describe('Saved citations are never silently changed', () => {
     await expect(page.locator('.citation-row')).toHaveCount(60);
 
     const first = page.locator('.citation-row').first();
-    const firstTitle = await first.locator('p.font-medium').textContent();
+    const firstTitle = await first.locator('.btn-preview-toggle > span').first().textContent();
     await first.locator('.btn-star').click();
     await expect.poll(async () => (await citations(page)).find((c) => c.title === firstTitle)?._starred).toBe(true);
     await page.waitForTimeout(500); // a second handler would toggle it back
