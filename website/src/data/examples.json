@@ -1,0 +1,82 @@
+{
+  "item": {
+    "id": "watson1953",
+    "type": "article-journal",
+    "title": "Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid",
+    "author": [
+      {
+        "family": "Watson",
+        "given": "J. D."
+      },
+      {
+        "family": "Crick",
+        "given": "F. H. C."
+      }
+    ],
+    "container-title": "Nature",
+    "volume": "171",
+    "issue": "4356",
+    "page": "737-738",
+    "issued": {
+      "date-parts": [
+        [
+          1953,
+          4,
+          25
+        ]
+      ]
+    },
+    "DOI": "10.1038/171737a0"
+  },
+  "examples": [
+    {
+      "id": "apa",
+      "label": "APA 7th",
+      "html": "Watson, J. D., &amp; Crick, F. H. C. (1953). Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid. <i>Nature</i>, <i>171</i>(4356), 737–738. https://doi.org/10.1038/171737a0",
+      "text": "Watson, J. D., & Crick, F. H. C. (1953). Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid. Nature, 171(4356), 737–738. https://doi.org/10.1038/171737a0",
+      "intext": "(Watson & Crick, 1953)"
+    },
+    {
+      "id": "modern-language-association",
+      "label": "MLA 9th",
+      "html": "Watson, J. D., and F. H. C. Crick. “Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid.” <i>Nature</i>, vol. 171, no. 4356, Apr. 1953, pp. 737–38, https://doi.org/10.1038/171737a0.",
+      "text": "Watson, J. D., and F. H. C. Crick. “Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid.” Nature, vol. 171, no. 4356, Apr. 1953, pp. 737–38, https://doi.org/10.1038/171737a0.",
+      "intext": "(Watson and Crick)"
+    },
+    {
+      "id": "chicago-author-date",
+      "label": "Chicago",
+      "html": "Watson, J. D., and F. H. C. Crick. 1953. “Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid.” <i>Nature</i> 171 (4356): 737–38. https://doi.org/10.1038/171737a0.",
+      "text": "Watson, J. D., and F. H. C. Crick. 1953. “Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid.” Nature 171 (4356): 737–38. https://doi.org/10.1038/171737a0.",
+      "intext": "(Watson and Crick 1953)"
+    },
+    {
+      "id": "harvard-cite-them-right",
+      "label": "Harvard",
+      "html": "Watson, J.D. and Crick, F.H.C. (1953) “Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid,” <i>Nature</i>, 171(4356), pp. 737–738. Available at: https://doi.org/10.1038/171737a0.",
+      "text": "Watson, J.D. and Crick, F.H.C. (1953) “Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid,” Nature, 171(4356), pp. 737–738. Available at: https://doi.org/10.1038/171737a0.",
+      "intext": "(Watson and Crick, 1953)"
+    },
+    {
+      "id": "ieee",
+      "label": "IEEE",
+      "html": "J. D. Watson and F. H. C. Crick, “Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid,” <i>Nature</i>, vol. 171, no. 4356, pp. 737–738, Apr. 1953, doi: 10.1038/171737a0.",
+      "text": "J. D. Watson and F. H. C. Crick, “Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid,” Nature, vol. 171, no. 4356, pp. 737–738, Apr. 1953, doi: 10.1038/171737a0.",
+      "intext": "[1]"
+    },
+    {
+      "id": "vancouver",
+      "label": "Vancouver",
+      "html": "Watson JD, Crick FHC. Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid. Nature. 1953 Apr 25;171(4356):737–8. doi:10.1038/171737a0",
+      "text": "Watson JD, Crick FHC. Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid. Nature. 1953 Apr 25;171(4356):737–8. doi:10.1038/171737a0",
+      "intext": "(1)"
+    },
+    {
+      "id": "nature",
+      "label": "Nature",
+      "html": "Watson, J. D. &amp; Crick, F. H. C. Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid. <i>Nature</i> <b>171,</b> 737–738 (1953).",
+      "text": "Watson, J. D. & Crick, F. H. C. Molecular Structure of Nucleic Acids: A Structure for Deoxyribose Nucleic Acid. Nature 171, 737–738 (1953).",
+      "intext": "1"
+    }
+  ]
+}

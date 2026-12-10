@@ -1,0 +1,38 @@
+---
+import '../styles/tokens.css';
+import '../styles/site.css';
+import Header from '../components/Header.astro';
+import Footer from '../components/Footer.astro';
+
+const { title, description, path = '/' } = Astro.props;
+const canonical = new URL(path, Astro.site).href;
+// Before first paint: a stored choice wins, otherwise the system setting.
+const theme = `(function(){var d=document.documentElement,t=null;try{t=localStorage.getItem("theme")}catch(e){}d.dataset.theme=(t||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"))})()`;
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script is:inline set:html={theme}></script>
+  <title>{title}</title>
+  <meta name="description" content={description}>
+  <link rel="canonical" href={canonical}>
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png">
+  <link rel="apple-touch-icon" href="/icons/icon-128.png">
+  <link rel="preload" href="/fonts/atkinson-hyperlegible-next.woff2" as="font" type="font/woff2" crossorigin>
+  <meta property="og:title" content={title}>
+  <meta property="og:description" content={description}>
+  <meta property="og:url" content={canonical}>
+  <meta property="og:type" content="website">
+  <meta property="og:image" content={new URL('/icons/icon-128.png', Astro.site).href}>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <Header path={path} />
+  <main id="main">
+    <slot />
+  </main>
+  <Footer />
+</body>
+</html>

@@ -1,0 +1,5 @@
+# Cloudflare Pages project for ibid.oriclabs.com, read by `wrangler pages deploy`
+# (.github/workflows/deploy-website.yml). Static files only: no Functions, no bindings.
+name = "ibid"
+compatibility_date = "2026-12-10"
+pages_build_output_dir = "dist"

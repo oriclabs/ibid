@@ -18,8 +18,9 @@ Thumbs.db
 # Tailwind output (rebuilt from source)
 browser/chrome/styles/ibid.css
 
-# Package lock
+# Package lock (the website's is kept, so its deploys are reproducible)
 package-lock.json
+!website/package-lock.json
 
 # Internal docs
 requirements.txt

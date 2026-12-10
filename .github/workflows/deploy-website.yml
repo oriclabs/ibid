@@ -1,40 +1,51 @@
-name: Deploy Website to GitHub Pages
+name: Deploy website to Cloudflare Pages
+
+# Builds website/ (Astro), checks it, and publishes it to the Cloudflare Pages project
+# "ibid", served at https://ibid.oriclabs.com. ibid.tools redirects there (website/DEPLOY.md).
+# Needs two repository secrets: CLOUDFLARE_API_TOKEN (Cloudflare Pages: Edit) and
+# CLOUDFLARE_ACCOUNT_ID.
 
 on:
   push:
     branches: [main]
     paths:
-      - 'website/src/**'
+      - 'website/**'
       - '.github/workflows/deploy-website.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: website
   cancel-in-progress: true
 
 jobs:
   deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+      - uses: actions/setup-node@v4
         with:
-          path: website/src
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
 
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - run: npm ci
+
+      # Fails if a colour pair in src/styles/tokens.json drops below its contrast floor
+      - run: npm run build
+
+      # Contrast of the rendered pages, phone-width overflow, internal links
+      - run: npx playwright install --with-deps chromium
+      - run: npm run check
+
+      - name: Publish to Cloudflare Pages
+        run: npx wrangler@4 pages deploy dist --project-name=ibid --branch=main
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
