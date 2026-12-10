@@ -3,7 +3,7 @@
 
 import init, { IbidEngine, version } from '../wasm/ibid_core.js';
 import '../shared/item-utils.js';
-import { resolveIdentifier, resolveByTitle } from './resolver.js';
+import { resolveIdentifier, resolveByTitle, resolveDoiByContentNegotiation } from './resolver.js';
 import { BUNDLED_STYLES, STYLE_INDEX } from '../styles/bundled-styles.js';
 import * as fallback from './fallback-parsers.js';
 
@@ -351,7 +351,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // Flash badge green with total pending count
     chrome.action.setBadgeText({ text: `+${merged.length}` });
     chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
-    chrome.action.setTitle({ title: `Ibid — ${merged.length} DOI(s) ready. Open Library (Ctrl+Shift+S) to import.` });
+    chrome.action.setTitle({ title: `Ibid — ${merged.length} DOI(s) ready. Open your library in the side panel to import them.` });
     setTimeout(() => { updateBadge(); chrome.action.setTitle({ title: 'Ibid — Cite this page' }); }, 10000);
   }
 });
@@ -360,51 +360,78 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 // Commands (keyboard shortcuts)
 // ---------------------------------------------------------------------------
 
-chrome.commands.onCommand.addListener((command) => {
+chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'cite-page') openCitePopup();
+  if (command === 'open-side-panel') {
+    // Opened straight away: the shortcut's user gesture is lost after any await
+    const target = tab?.windowId != null ? { windowId: tab.windowId } : null;
+    if (target && chrome.sidePanel?.open) {
+      chrome.sidePanel.open(target).catch((err) => console.warn('[Ibid] Could not open the side panel:', err));
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------
 // Omnibox: type "cite" in address bar
 // ---------------------------------------------------------------------------
 
+// The window the address bar is being typed in, found while typing so that Enter can open
+// the side panel straight away (an await there would lose the user gesture it needs)
+let omniboxWindowId = null;
+
 chrome.omnibox.onInputStarted.addListener(() => {
   chrome.omnibox.setDefaultSuggestion({
-    description: 'Type a DOI, ISBN, PMID, or search your library'
+    description: 'Type a DOI, ISBN, PMID or arXiv ID to cite it, or words to search your library'
   });
+  chrome.windows?.getCurrent?.().then((w) => { omniboxWindowId = w.id; }).catch(() => {});
 });
 
+/** An identifier typed in the address bar ("doi:…", "isbn:…", a bare DOI or ISBN…), or null. */
+function omniboxIdentifier(text) {
+  const t = text.trim();
+  const tagged = t.match(/^(doi|isbn|pmid|arxiv):\s*(\S.*)$/i);
+  if (tagged) return tagged[1].toLowerCase() === 'doi' || tagged[1].toLowerCase() === 'isbn' ? tagged[2].trim() : `${tagged[1].toLowerCase()}:${tagged[2].trim()}`;
+  if (/^10\.\d{4,}\/\S+$/.test(t)) return t;
+  if (/^(97[89])?\d{9}[\dXx]$/.test(t.replace(/[-\s]/g, ''))) return t;
+  return null;
+}
+
+function escapeOmnibox(s) {
+  // Chrome reads suggestion descriptions as XML
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+}
+
 chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
-  const query = text.trim().toLowerCase();
+  const raw = text.trim();
+  const query = raw.toLowerCase();
   if (!query) return;
 
   const suggestions = [];
 
-  // Check if it's an identifier
-  if (query.match(/^10\.\d{4,}/) || query.match(/^doi:/i)) {
-    suggestions.push({ content: `doi:${query.replace(/^doi:/i, '')}`, description: `Look up DOI: ${query}` });
+  if (/^10\.\d{4,}/.test(raw) || /^doi:/i.test(raw)) {
+    suggestions.push({ content: `doi:${raw.replace(/^doi:\s*/i, '')}`, description: `Cite DOI ${escapeOmnibox(raw.replace(/^doi:\s*/i, ''))}` });
   }
-  if (query.match(/^isbn:/i) || query.replace(/[-\s]/g, '').match(/^(97[89])?\d{9}[\dXx]$/)) {
-    suggestions.push({ content: `isbn:${query.replace(/^isbn:/i, '')}`, description: `Look up ISBN: ${query}` });
+  if (/^isbn:/i.test(raw) || /^(97[89])?\d{9}[\dXx]$/.test(raw.replace(/[-\s]/g, ''))) {
+    suggestions.push({ content: `isbn:${raw.replace(/^isbn:\s*/i, '')}`, description: `Cite ISBN ${escapeOmnibox(raw.replace(/^isbn:\s*/i, ''))}` });
   }
-  if (query.match(/^pmid:/i) || query.match(/^\d{6,}$/)) {
-    suggestions.push({ content: `pmid:${query.replace(/^pmid:/i, '')}`, description: `Look up PMID: ${query}` });
+  if (/^pmid:/i.test(raw) || /^\d{6,9}$/.test(raw)) {
+    suggestions.push({ content: `pmid:${raw.replace(/^pmid:\s*/i, '')}`, description: `Cite PubMed article ${escapeOmnibox(raw.replace(/^pmid:\s*/i, ''))}` });
   }
 
-  // Search library
+  // Library matches: choosing one opens the library searched for it
   try {
     const { citations = [] } = await chrome.storage.local.get(['citations']);
-    const matches = citations.filter(c =>
-      c.title?.toLowerCase().includes(query) ||
-      c.author?.some(a => a.family?.toLowerCase().includes(query))
+    const matches = citations.filter((c) =>
+      (typeof c.title === 'string' && c.title.toLowerCase().includes(query)) ||
+      (Array.isArray(c.author) && c.author.some((a) => [a?.family, a?.literal].some((n) => typeof n === 'string' && n.toLowerCase().includes(query))))
     ).slice(0, 5);
 
     for (const c of matches) {
-      const author = c.author?.[0]?.family || '';
+      const author = c.author?.[0]?.family || c.author?.[0]?.literal || '';
       const year = c.issued?.['date-parts']?.[0]?.[0] || '';
       suggestions.push({
-        content: c.DOI || c.URL || c.title || c.id,
-        description: `${author}${year ? ` (${year})` : ''} — ${(c.title || '').slice(0, 60)}`
+        content: `library:${String(c.title || author).slice(0, 200)}`,
+        description: `In your library: ${escapeOmnibox(author)}${year ? ` (${year})` : ''} — ${escapeOmnibox(String(c.title || '').slice(0, 60))}`,
       });
     }
   } catch {}
@@ -412,30 +439,41 @@ chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
   suggest(suggestions);
 });
 
-chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
+chrome.omnibox.onInputEntered.addListener((text) => {
   const t = text.trim();
 
-  // If it's an identifier, open popup or resolve
-  if (t.match(/^doi:|^10\.\d/i)) {
-    const doi = t.replace(/^doi:/i, '').trim();
-    // Open a new tab with the DOI URL for now
-    chrome.tabs.create({ url: `https://doi.org/${doi}` });
+  // Words (or a library suggestion): open the library searched for them. The panel opens
+  // first, before anything is awaited, and reads the search from session storage.
+  const identifier = omniboxIdentifier(t);
+  if (!identifier && !/^https?:\/\//i.test(t)) {
+    const search = t.replace(/^library:/, '').trim();
+    chrome.storage.session.set({ ibid_library_search: { query: search, at: Date.now() } }).catch(() => {});
+    if (chrome.sidePanel?.open && omniboxWindowId != null) {
+      chrome.sidePanel.open({ windowId: omniboxWindowId }).catch(() => {});
+    } else {
+      chrome.sidebarAction?.open?.(); // Firefox
+    }
     return;
   }
 
-  // If it's a URL, navigate to it
-  if (t.startsWith('http')) {
+  if (/^https?:\/\//i.test(t)) {
     chrome.tabs.update({ url: t });
     return;
   }
 
-  // Otherwise, open the library to show search results
-  if (chrome.sidePanel?.open) {
-    const win = await chrome.windows.getCurrent();
-    chrome.sidePanel.open({ windowId: win.id });
-  } else {
-    chrome.sidebarAction?.open(); // Firefox
-  }
+  // An identifier: look it up, then offer it in the popup, as "Cite link" does
+  (async () => {
+    let resolved = null;
+    try { resolved = await resolveIdentifier(identifier); } catch {}
+    if (resolved) {
+      await chrome.storage.session.set({ ibid_link_cite: { ...resolved } });
+      openCitePopup('Citation ready. Click the Ibid icon to review it');
+    } else if (/^10\.\d{4,}\//.test(identifier)) {
+      chrome.tabs.create({ url: `https://doi.org/${identifier}` });
+    } else {
+      chrome.action.setTitle({ title: `Ibid — Could not find ${identifier}` });
+    }
+  })();
 });
 
 // ---------------------------------------------------------------------------
@@ -466,6 +504,11 @@ async function handleMessage(message) {
     const bundled = Object.entries(BUNDLED_STYLES).map(([id, info]) => ({
       id, name: info.name, group: info.group, field: info.field, bundled: true,
     }));
+    // Editions with their own file that the registry doesn't list
+    const mla = bundled.findIndex((s) => s.id === 'modern-language-association');
+    bundled.splice(mla + 1, 0, {
+      id: 'mla8', name: 'MLA 8th Edition', group: bundled[mla]?.group || 'Humanities', field: 'humanities', bundled: true,
+    });
     // Check for cached downloaded style IDs
     const { downloaded_style_ids: downloadedIds = [] } = await chrome.storage.local.get(['downloaded_style_ids']);
     const downloaded = downloadedIds.map(s => ({
@@ -725,22 +768,46 @@ async function handleMessage(message) {
       try {
         if (!message.url) return { error: 'No URL' };
         if (!/^https:\/\/doi\.org\//i.test(message.url)) return { error: 'Only DOI links can be followed' };
-        const allowed = await chrome.permissions.contains({ origins: ['https://doi.org/*'] });
+        const allowed = await globalThis.IbidUtils.hasScholarlyAccess(['https://doi.org/*']);
         if (!allowed) return { error: 'doi.org access not granted' };
+        // First the DOI's own record (CSL-JSON from Crossref, DataCite, …): publisher pages
+        // often refuse the request or hide their details behind scripts.
+        const doi = decodeURIComponent(message.url.replace(/^https:\/\/doi\.org\//i, ''));
+        try {
+          const csl = await resolveDoiByContentNegotiation(doi);
+          if (csl?.title) {
+            const ymd = csl.issued?.['date-parts']?.[0];
+            return { meta: {
+              title: csl.title,
+              author: csl.author,
+              authors: csl.author.map((a) => a.literal || [a.family, a.given].filter(Boolean).join(', ')),
+              journal: csl['container-title'], volume: csl.volume, issue: csl.issue, pages: csl.page,
+              date: Array.isArray(ymd) ? ymd.join('-') : null,
+              publisher: csl.publisher, issn: csl.ISSN,
+            } };
+          }
+        } catch { /* fall back to the publisher's page */ }
+
         const res = await fetch(message.url, { redirect: 'follow' });
         if (!res.ok) return { error: `Fetch failed: ${res.status}` };
         const html = await res.text();
 
-        const getMeta = (name, attr = 'name') => {
-          const m = html.match(new RegExp(`<meta\\s+${attr}="${name}"\\s+content="([^"]*)"`, 'i'));
-          return m ? m[1].trim() : null;
-        };
-        const getAllMeta = (name, attr = 'name') => {
-          const re = new RegExp(`<meta\\s+${attr}="${name}"\\s+content="([^"]*)"`, 'gi');
-          const results = []; let m;
-          while ((m = re.exec(html))) results.push(m[1].trim());
-          return results;
-        };
+        // <meta> tags in any attribute order and quoting, with entities decoded
+        const decode = (v) => v
+          .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+          .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+          .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+        const tags = [];
+        for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
+          const attrs = {};
+          for (const a of tag.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
+            attrs[a[1].toLowerCase()] = a[2] ?? a[3] ?? a[4] ?? '';
+          }
+          const key = (attrs.name || attrs.property || '').toLowerCase();
+          if (key && attrs.content) tags.push([key, decode(attrs.content).trim()]);
+        }
+        const getAllMeta = (name) => tags.filter(([k]) => k === name.toLowerCase()).map(([, v]) => v).filter(Boolean);
+        const getMeta = (name) => getAllMeta(name)[0] || null;
 
         const meta = {};
         meta.title = getMeta('citation_title') || getMeta('DC.title') || getMeta('dc.title');

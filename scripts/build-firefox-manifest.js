@@ -99,11 +99,13 @@ firefoxManifest.browser_specific_settings = {
 // 7. web_accessible_resources — Firefox MV3 uses same format as Chrome
 // (no changes needed)
 
-// 8. Commands — _execute_side_panel → _execute_sidebar_action
-if (firefoxManifest.commands?.['_execute_side_panel']) {
-  firefoxManifest.commands['_execute_sidebar_action'] =
-    firefoxManifest.commands['_execute_side_panel'];
-  delete firefoxManifest.commands['_execute_side_panel'];
+// 8. Commands — the side panel command becomes Firefox's built-in _execute_sidebar_action,
+// which opens the sidebar itself
+for (const name of ['open-side-panel', '_execute_side_panel']) {
+  if (firefoxManifest.commands?.[name]) {
+    firefoxManifest.commands['_execute_sidebar_action'] = firefoxManifest.commands[name];
+    delete firefoxManifest.commands[name];
+  }
 }
 
 // Output

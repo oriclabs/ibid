@@ -79,3 +79,24 @@ fn implied_name_element_is_added_only_where_missing() {
     assert_eq!(fixed, r#"<names variable="editor"><name/><label prefix=", "/></names><names variable="author"><name/><label/></names><names variable="x"/><names variable="y"><name/><label/><substitute><names variable="z"><name/></names></substitute></names>"#);
     assert!(matches!(add_implied_name_elements("<text/>"), std::borrow::Cow::Borrowed(_)));
 }
+
+#[test]
+fn citation_only_style_gives_an_in_text_citation_and_no_entry() {
+    let r = render_all(&items()[0], &style("bluebook-inline")).unwrap();
+    assert!(r.bibliography.is_empty(), "bluebook-inline has no bibliography: {}", r.bibliography);
+    assert!(r.intext.contains("Watson"), "{}", r.intext);
+}
+
+#[test]
+fn impossible_dates_lose_the_impossible_part_and_literal_dates_keep_their_year() {
+    let apa = style("apa");
+    let mut it = items()[1].clone();
+    it.issued = serde_json::from_str(r#"{"date-parts":[[2024,2,31]]}"#).unwrap();
+    let out = render_all(&it, &apa).unwrap().bibliography;
+    assert!(out.contains("(2024)") || out.contains("2024"), "{out}");
+    it.issued = serde_json::from_str(r#"{"date-parts":[[2024,13]]}"#).unwrap();
+    assert!(render_all(&it, &apa).unwrap().bibliography.contains("2024"));
+    it.issued = serde_json::from_str(r#"{"literal":"Spring 2024"}"#).unwrap();
+    let out = render_all(&it, &apa).unwrap().bibliography;
+    assert!(out.contains("2024") && !out.contains("n.d."), "{out}");
+}

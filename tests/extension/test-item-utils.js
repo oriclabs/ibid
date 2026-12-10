@@ -381,7 +381,7 @@ function fakeStorage(initial = {}) {
     local: {
       async get(keys) {
         const out = {};
-        for (const k of keys) if (k in data) out[k] = deepCopy(data[k]);
+        for (const k of [].concat(keys)) if (k in data) out[k] = deepCopy(data[k]);
         return out;
       },
       async set(values) { data = { ...data, ...deepCopy(values) }; },
@@ -588,6 +588,84 @@ describe('Exports when the engine is unavailable (JS fallback)', () => {
     const f = await load();
     const out = f.exportRis([{ type: 'book', title: 'Line one\nER  - \nTY  - JOUR' }]);
     assertEqual(out.split('\n').filter((l) => l.startsWith('ER  -')).length, 1);
+  });
+});
+
+describe('Page addresses sent to outside services', () => {
+  it('drop the fragment, login and tracking or session parameters', () => {
+    assertEqual(u.shareableUrl('https://user:pw@example.org/a/b?id=7&utm_source=x&fbclid=1&session=abc#sec2'), 'https://example.org/a/b?id=7');
+    assertEqual(u.shareableUrl('https://example.org/page?utm_medium=mail'), 'https://example.org/page');
+    assertEqual(u.shareableUrl('javascript:alert(1)'), '');
+  });
+  it('local and reserved names are never public', () => {
+    for (const url of ['http://printer.local/', 'http://wiki.corp/x', 'http://site.test/', 'http://nas.home.arpa/', 'http://abc.onion/', 'http://192.168.1.4/', 'http://intranet/']) {
+      assert(!u.isPublicWebUrl(url), url);
+    }
+    assert(u.isPublicWebUrl('https://www.nature.com/articles/171737a0'));
+  });
+});
+
+describe('Scholarly API access', () => {
+  async function withBrowser({ granted, allUrlsContentScript, stored = {} }, fn) {
+    const store = fakeStorage(stored);
+    const previous = globalThis.chrome;
+    const calls = [];
+    globalThis.chrome = {
+      storage: { local: store.local },
+      runtime: { getManifest: () => ({ content_scripts: allUrlsContentScript ? [{ matches: ['<all_urls>'], js: ['x.js'] }] : undefined }) },
+      permissions: {
+        contains: async () => granted,
+        request: async () => { calls.push('request'); granted = true; return true; },
+        remove: async () => { calls.push('remove'); if (allUrlsContentScript) throw new Error('implied by content script'); granted = false; return true; },
+      },
+    };
+    try { await fn(store, calls); } finally { globalThis.chrome = previous; }
+  }
+  itAsync('Chrome: the permission is the choice, so earlier grants keep working', () =>
+    withBrowser({ granted: true, allUrlsContentScript: false }, async () => {
+      assertEqual(await u.hasScholarlyAccess(), true);
+    }));
+  itAsync('Firefox: a permission implied by the content script is not a choice', () =>
+    withBrowser({ granted: true, allUrlsContentScript: true }, async () => {
+      assertEqual(await u.hasScholarlyAccess(), false);
+      assertEqual(await u.requestScholarlyAccess(), true);
+      assertEqual(await u.hasScholarlyAccess(), true);
+    }));
+  itAsync('turning access off stops lookups even where the permission cannot be removed', () =>
+    withBrowser({ granted: true, allUrlsContentScript: true, stored: { scholarlyAccessOptIn: true } }, async (store, calls) => {
+      await u.revokeScholarlyAccess();
+      assertEqual(await u.hasScholarlyAccess(), false);
+      assertEqual(store.data().scholarlyAccessOptIn, false);
+      assert(calls.includes('remove'));
+    }));
+});
+
+describe('Duplicate matching on import', () => {
+  it('chapters of one book are not duplicates of each other or of the book', () => {
+    const book = { type: 'book', title: 'The Edited Volume', ISBN: '978-0-19-953556-9' };
+    const ch1 = { type: 'chapter', title: 'Chapter one on things', ISBN: '9780199535569' };
+    const ch2 = { type: 'chapter', title: 'Chapter two on others', ISBN: '9780199535569' };
+    assertEqual(u.findDuplicate(ch2, [book, ch1]), null);
+    assertEqual(u.findDuplicate({ type: 'book', title: 'Another printing', ISBN: '9780199535569' }, [book]), book);
+  });
+  it('titles in any script are compared by their letters', () => {
+    assertEqual(u.normalizeTitle('Café — Über Alles!'), 'cafeuberalles');
+    const ru = { type: 'article-journal', title: 'Квантовая теория поля' };
+    assertEqual(u.findDuplicate({ type: 'article-journal', title: 'Квантовая теория поля.' }, [ru]), ru);
+    const ja = { type: 'article-journal', title: '量子場の理論' };
+    assertEqual(u.findDuplicate({ type: 'article-journal', title: '量子場の理論' }, [ja]), ja);
+    assertEqual(u.findDuplicate({ type: 'article-journal', title: 'Введение' }, [{ type: 'book', title: 'Введение' }]).title, 'Введение');
+    assertEqual(u.findDuplicate({ title: 'Intro' }, [{ title: 'Intro' }]), null);
+  });
+});
+
+describe('Dates', () => {
+  it('a month or day that does not exist is left out', () => {
+    assertEqual(JSON.stringify(u.validDateParts([2024, 2, 31])), '[2024,2]');
+    assertEqual(JSON.stringify(u.validDateParts([2024, 2, 29])), '[2024,2,29]');
+    assertEqual(JSON.stringify(u.validDateParts([2023, 2, 29])), '[2023,2]');
+    assertEqual(JSON.stringify(u.validDateParts([2024, 13])), '[2024]');
+    assertEqual(JSON.stringify(u.validDateParts([2024])), '[2024]');
   });
 });
 

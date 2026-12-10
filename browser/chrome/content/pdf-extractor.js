@@ -466,7 +466,9 @@ if (!window.__ibidPdfExtractorLoaded) {
           if (articleResult?.meta) {
             const am = articleResult.meta;
             if (am.title && (!meta.title || meta.title.length < 30)) meta.title = am.title;
-            if (am.authors?.length > (meta.author?.length || 0)) {
+            if (am.author?.length > (meta.author?.length || 0)) {
+              meta.author = am.author;
+            } else if (am.authors?.length > (meta.author?.length || 0)) {
               meta.author = am.authors.map(n => parseAuthorsString(n)[0] || { literal: n });
             }
             if (am.journal) meta['container-title'] = am.journal;

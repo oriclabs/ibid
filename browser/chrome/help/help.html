@@ -76,7 +76,7 @@
         <h2 class="text-base font-semibold mb-3">Citing a Webpage</h2>
         <ol class="text-sm text-zinc-600 dark:text-zinc-400 space-y-2 list-decimal list-inside">
           <li>Navigate to the page you want to cite.</li>
-          <li>Click the <strong>Ibid icon</strong> (or <kbd class="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-300">Ctrl+Shift+C</kbd>).</li>
+          <li>Click the <strong>Ibid icon</strong> (or <kbd data-shortcut="cite-page" class="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-300">Alt+Shift+C</kbd>).</li>
           <li>Fields auto-fill from structured data (JSON-LD, Highwire Press, Dublin Core, OpenGraph). If a DOI is found and fields are missing, <strong>auto-enhance</strong> fills them.</li>
           <li>Review, edit fields, choose citation style.</li>
           <li>Click <strong>Copy</strong> for bibliography or in-text citation.</li>
@@ -276,7 +276,7 @@
           <li>Tags are searchable in the library</li>
           <li>Tags merge on update (new + existing, no duplicates)</li>
         </ul>
-        <p class="text-sm text-zinc-600 dark:text-zinc-400">You can also manage tags from the library edit panel.</p>
+        <p class="text-sm text-zinc-600 dark:text-zinc-400">In the library, <strong>+ Manage</strong> next to the tag filters lets you add, rename, recolour and delete tags. Renaming a tag renames it on every citation that has it. Deleting a tag asks first and takes it off its citations (the citations stay), after keeping a copy of your library under Automatic backups in Settings.</p>
         <img src="images/popup-tags.png" alt="Tags input in popup" class="mt-3 rounded-lg border border-zinc-200 dark:border-zinc-700 shadow-sm max-w-[360px]">
       </section>
 
@@ -342,8 +342,8 @@
       <section id="keyboard" class="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-5">
         <h2 class="text-base font-semibold mb-3">Keyboard Shortcuts</h2>
         <div class="space-y-2">
-          <div class="flex justify-between text-sm"><span class="text-zinc-600 dark:text-zinc-400">Cite current page</span><kbd class="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-300">Ctrl+Shift+C</kbd></div>
-          <div class="flex justify-between text-sm"><span class="text-zinc-600 dark:text-zinc-400">Open side panel</span><kbd class="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-300">Ctrl+Shift+S</kbd></div>
+          <div class="flex justify-between text-sm"><span class="text-zinc-600 dark:text-zinc-400">Cite current page</span><kbd data-shortcut="cite-page" class="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-300">Alt+Shift+C</kbd></div>
+          <div class="flex justify-between text-sm"><span class="text-zinc-600 dark:text-zinc-400">Open side panel</span><kbd data-shortcut="open-side-panel" class="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-xs font-mono text-zinc-700 dark:text-zinc-300">Alt+Shift+L</kbd></div>
         </div>
         <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-3">Customize at <code class="bg-zinc-100 dark:bg-zinc-800 px-1 rounded text-zinc-700 dark:text-zinc-300">chrome://extensions/shortcuts</code></p>
       </section>
@@ -397,8 +397,7 @@
 
         <h3 class="text-sm font-medium mb-1">How to enable</h3>
         <p class="text-sm text-zinc-600 dark:text-zinc-400 mb-2">
-          <span class="ibid-chrome-only">Go to <strong>Settings</strong> (gear icon &rarr; Advanced Settings) and click <strong>Grant API access</strong>. You can also grant access during first-time setup on the Welcome page. If you previously denied the permission, you can grant it anytime from Settings.</span>
-          <span class="ibid-firefox-only hidden">Firefox grants these permissions automatically when you approve the extension. No extra steps needed.</span>
+          Go to <strong>Settings</strong> (gear icon &rarr; Advanced Settings) and click <strong>Allow access</strong>, or allow it on the Welcome page when you first install Ibid. The same button turns access off again. On Firefox you need to allow it here too, even though Firefox lists the sites as accessible: Ibid only contacts these services after you choose to.
         </p>
 
         <h3 class="text-sm font-medium mb-1">Which APIs are contacted</h3>
@@ -411,14 +410,15 @@
             <tr class="border-b border-zinc-100 dark:border-zinc-800"><td class="py-1 pr-2">CrossRef</td><td class="py-1 pr-2">DOI lookup (fallback)</td><td class="py-1">DOI</td></tr>
             <tr class="border-b border-zinc-100 dark:border-zinc-800"><td class="py-1 pr-2">arXiv</td><td class="py-1 pr-2">arXiv paper metadata</td><td class="py-1">arXiv ID</td></tr>
             <tr class="border-b border-zinc-100 dark:border-zinc-800"><td class="py-1 pr-2">Semantic Scholar</td><td class="py-1 pr-2">arXiv papers (fallback)</td><td class="py-1">arXiv ID</td></tr>
-            <tr class="border-b border-zinc-100 dark:border-zinc-800"><td class="py-1 pr-2">Citoid (Wikipedia)</td><td class="py-1 pr-2">URL-based citation</td><td class="py-1">Page URL</td></tr>
+            <tr class="border-b border-zinc-100 dark:border-zinc-800"><td class="py-1 pr-2">Citoid (Wikipedia)</td><td class="py-1 pr-2">URL-based citation</td><td class="py-1">Page URL, without tracking parameters</td></tr>
+            <tr class="border-b border-zinc-100 dark:border-zinc-800"><td class="py-1 pr-2">doi.org</td><td class="py-1 pr-2">DOI details for PDFs, and DOIs CrossRef doesn't hold</td><td class="py-1">DOI</td></tr>
             <tr class="border-b border-zinc-100 dark:border-zinc-800"><td class="py-1 pr-2">Open Library</td><td class="py-1 pr-2">ISBN lookup</td><td class="py-1">ISBN</td></tr>
             <tr class="border-b border-zinc-100 dark:border-zinc-800"><td class="py-1 pr-2">Google Books</td><td class="py-1 pr-2">ISBN lookup (fallback)</td><td class="py-1">ISBN</td></tr>
             <tr><td class="py-1 pr-2">NCBI/PubMed</td><td class="py-1 pr-2">PMID lookup</td><td class="py-1">PMID</td></tr>
           </tbody>
         </table>
         <div class="p-3 bg-saffron-50 dark:bg-saffron-900/10 rounded text-xs text-saffron-800 dark:text-saffron-300">
-          <strong>Privacy:</strong> Only the identifier (DOI, ISBN, arXiv ID, or URL) is sent to these APIs. No personal data, no browsing history, no tracking. All APIs are public and free. Requests are rate-limited to avoid abuse.
+          <strong>Privacy:</strong> Only the identifier (DOI, ISBN, arXiv ID, or URL) or a page title is sent to these APIs. No personal data, no browsing history, no tracking. All APIs are public and free. Requests are rate-limited to avoid abuse. To send nothing until you press Enhance, turn off <strong>Look up details automatically</strong> in Settings.
         </div>
       </section>
 
@@ -429,7 +429,7 @@
           <li>All citation processing runs locally via Rust/WASM &mdash; no server</li>
           <li>No bandwidth abuse &mdash; API requests are queued and rate-limited</li>
           <li>Minimal permissions: <code class="text-xs bg-zinc-100 dark:bg-zinc-800 px-1 rounded text-zinc-700 dark:text-zinc-300">activeTab</code>, <code class="text-xs bg-zinc-100 dark:bg-zinc-800 px-1 rounded text-zinc-700 dark:text-zinc-300">scripting</code>, <code class="text-xs bg-zinc-100 dark:bg-zinc-800 px-1 rounded text-zinc-700 dark:text-zinc-300">storage</code>, <code class="text-xs bg-zinc-100 dark:bg-zinc-800 px-1 rounded text-zinc-700 dark:text-zinc-300">contextMenus</code>, and on Chrome and Edge <code class="text-xs bg-zinc-100 dark:bg-zinc-800 px-1 rounded text-zinc-700 dark:text-zinc-300">sidePanel</code> and <code class="text-xs bg-zinc-100 dark:bg-zinc-800 px-1 rounded text-zinc-700 dark:text-zinc-300">unlimitedStorage</code>. No access to sites until you open Ibid on them.</li>
-          <li>Scholarly API access is <strong>optional</strong> &mdash; you choose whether to grant it</li>
+          <li>Scholarly API access is <strong>optional</strong> &mdash; you choose whether to allow it, and can turn it off in Settings</li>
           <li>Network calls are made <strong>only</strong> for: identifier lookups (DOI/ISBN/PMID/arXiv), style downloads from GitHub, and article page fetches when you click Enhance</li>
           <li>No account required, no sign-up, no cloud sync (yet)</li>
           <li>Your citation library is stored locally in <code class="text-xs bg-zinc-100 dark:bg-zinc-800 px-1 rounded text-zinc-700 dark:text-zinc-300">chrome.storage.local</code> &mdash; only you can access it</li>
@@ -527,6 +527,7 @@
   </button>
 
   <script src="../shared/theme.js"></script>
+  <script src="../shared/shortcuts.js"></script>
   <script src="help.js"></script>
 </body>
 </html>

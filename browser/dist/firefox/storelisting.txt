@@ -58,7 +58,7 @@ Import & Export
 
 Additional
   - Dark mode
-  - Keyboard shortcuts (Ctrl+Shift+C to cite)
+  - Keyboard shortcuts (Alt+Shift+C to cite, Alt+Shift+L for your library)
   - Context menu integration
   - Session persistence — reopen the popup without losing your work
 
@@ -80,7 +80,7 @@ FIREFOX-SPECIFIC NOTES
 
   - Uses Manifest V3 with background scripts (not service workers)
   - Library panel uses Firefox's sidebar_action API (equivalent to Chrome's sidePanel)
-  - Keyboard shortcut: Ctrl+Shift+S opens the sidebar
+  - Keyboard shortcut: Alt+Shift+L opens the sidebar
   - Optional permissions for scholarly APIs (arxiv.org, doi.org, etc.) are listed in optional_permissions — Firefox prompts the user when these are first requested
   - Minimum Firefox version: 109 (MV3 support)
   - Addon ID: ibid@ibid.tools

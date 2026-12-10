@@ -114,7 +114,7 @@ test.describe('Saving, privacy, and extraction', () => {
     const granted = await page.evaluate(() => chrome.permissions.contains({ origins: ['https://en.wikipedia.org/*'] }));
     expect(granted).toBe(false);
 
-    const res = await page.evaluate(() => chrome.runtime.sendMessage({ action: 'resolve', identifier: 'https://secret.example/page?token=abc123' }));
+    const res = await page.evaluate(() => chrome.runtime.sendMessage({ action: 'resolve', identifier: 'https://private-notes.org/page?token=abc123' }));
     expect(res.error).toContain('Scholarly API access');
     expect(sent).toEqual([]);
     await page.close();
@@ -160,6 +160,42 @@ test.describe('Saving, privacy, and extraction', () => {
     expect(meta.DOI).toBe('10.1234/abc.def-5');
     expect(meta.issued['date-parts'][0]).toEqual([2024, 11, 6]);
     expect(meta.author.length).toBe(1);
+    await page.close();
+  });
+
+  test('extractor follows @id references and prefers the article node over the page', async () => {
+    const page = await ctx.context.newPage();
+    await page.route('https://fixture.example/yoast', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><html lang="en"><head><title>Site | Page</title>
+        <script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': [
+          { '@type': 'WebPage', '@id': 'https://fixture.example/yoast#page', name: 'Site | Page', isPartOf: { '@id': '#site' } },
+          { '@type': 'WebSite', '@id': '#site', name: 'The Site' },
+          { '@type': 'ScholarlyArticle', '@id': '#art', headline: 'The Real Title', isPartOf: { '@id': '#issue' },
+            author: [{ '@id': '#p1' }, { '@id': '#org' }], datePublished: '2023-05-02' },
+          { '@type': 'PublicationIssue', '@id': '#issue', issueNumber: 4, isPartOf: { '@id': '#vol' } },
+          { '@type': 'PublicationVolume', '@id': '#vol', volumeNumber: '12', isPartOf: { '@id': '#journal' } },
+          { '@type': 'Periodical', '@id': '#journal', name: 'Journal of Fixtures' },
+          { '@type': 'Person', '@id': '#p1', givenName: 'Grace', familyName: 'Hopper' },
+          { '@type': 'Organization', '@id': '#org', name: 'Fixture Consortium' },
+        ] })}</script>
+        </head><body><p>Body</p></body></html>`,
+    }));
+    await page.goto('https://fixture.example/yoast');
+    await page.evaluate(() => {
+      window.chrome = { runtime: { onMessage: { addListener: (fn) => { window.__listener = fn; } } } };
+    });
+    await page.addScriptTag({ path: path.join(EXTENSION_PATH, 'shared/identifiers.js') });
+    await page.addScriptTag({ path: path.join(EXTENSION_PATH, 'content/extractor.js') });
+    const meta = await page.evaluate(() => new Promise((resolve) => {
+      window.__listener({ action: 'extractMetadata' }, {}, (r) => resolve(r.metadata));
+    }));
+    expect(meta.title).toBe('The Real Title');
+    expect(meta.author).toEqual([{ given: 'Grace', family: 'Hopper' }, { literal: 'Fixture Consortium' }]);
+    expect(meta['container-title']).toBe('Journal of Fixtures');
+    expect(meta.volume).toBe('12');
+    expect(meta.issue).toBe('4');
+    expect(meta.type).toBe('article-journal');
     await page.close();
   });
 

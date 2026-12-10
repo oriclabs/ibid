@@ -27,7 +27,7 @@ export const NEEDS_ACCESS_MESSAGE = 'needs Scholarly API access. You can grant i
 
 async function assertHostAllowed(host, context) {
   if (!OPTIONAL_HOSTS.has(host)) return;
-  const granted = await chrome.permissions.contains({ origins: [`https://${host}/*`] });
+  const granted = await globalThis.IbidUtils.hasScholarlyAccess([`https://${host}/*`]);
   if (!granted) throw new Error(`${context || host} ${NEEDS_ACCESS_MESSAGE}`);
 }
 
@@ -117,7 +117,48 @@ export async function resolveDoi(doi) {
   return tryResolvers([
     { name: 'OpenAlex', fn: () => resolveDoiViaOpenAlex(doi) },
     { name: 'CrossRef', fn: () => resolveDoiViaCrossRef(doi) },
+    // DOIs registered elsewhere (DataCite, mEDRA, JaLC), when doi.org access is allowed
+    { name: 'doi.org', fn: () => resolveDoiByContentNegotiation(doi) },
   ]);
+}
+
+/**
+ * Ask doi.org for the DOI's record as CSL-JSON. The registration agency (Crossref, DataCite,
+ * …) answers. Returns null without doi.org access, so the other sources' error is shown.
+ */
+export async function resolveDoiByContentNegotiation(doi) {
+  if (!(await globalThis.IbidUtils.hasScholarlyAccess(['https://doi.org/*']))) return null;
+  const path = String(doi).split('/').map(encodeURIComponent).join('/');
+  const res = await queuedFetch(`https://doi.org/${path}`,
+    { headers: { Accept: 'application/vnd.citationstyles.csl+json' } }, 'doi.org');
+  if (!/json/i.test(res.headers.get('content-type') || '')) return null;
+  const item = await res.json();
+  if (!item || typeof item !== 'object' || !item.title) return null;
+  const one = (v) => (Array.isArray(v) ? v[0] : v) || null;
+  const text = (v) => (v == null ? null : String(one(v)));
+  const names = (list) => (Array.isArray(list) ? list : [])
+    .map((a) => (a?.family || a?.given ? { family: a.family || null, given: a.given || null }
+      : a?.literal || a?.name ? { literal: a.literal || a.name } : null))
+    .filter(Boolean);
+  const parts = item.issued?.['date-parts']?.[0] || item.published?.['date-parts']?.[0];
+  return {
+    type: globalThis.IbidUtils.normalizeType(item.type) || 'article',
+    title: text(item.title),
+    author: names(item.author),
+    ...(names(item.editor).length ? { editor: names(item.editor) } : {}),
+    issued: Array.isArray(parts) && parts[0] ? { 'date-parts': [parts.map(Number)] } : null,
+    'container-title': text(item['container-title']),
+    volume: text(item.volume),
+    issue: text(item.issue),
+    page: text(item.page),
+    publisher: text(item.publisher),
+    DOI: text(item.DOI) || doi,
+    ISSN: text(item.ISSN),
+    ISBN: text(item.ISBN),
+    URL: text(item.URL) || `https://doi.org/${doi}`,
+    language: text(item.language),
+    _source: 'doi.org',
+  };
 }
 
 async function resolveDoiViaOpenAlex(doi) {
@@ -668,9 +709,11 @@ function titleSimilarity(a, b) {
 async function resolveUrlViaCitoid(url) {
   // Never send local or intranet addresses to an outside service
   if (!globalThis.IbidUtils.isPublicWebUrl(url)) return null;
+  const shared = globalThis.IbidUtils.shareableUrl(url);
+  if (!shared) return null;
 
   const res = await queuedFetch(
-    `https://en.wikipedia.org/api/rest_v1/data/citation/zotero/${encodeURIComponent(url)}`,
+    `https://en.wikipedia.org/api/rest_v1/data/citation/zotero/${encodeURIComponent(shared)}`,
     { headers: { 'Api-User-Agent': USER_AGENT, 'Accept': 'application/json' } },
     'Citoid',
     500 // rate limit: 500ms between requests

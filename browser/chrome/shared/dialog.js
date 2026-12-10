@@ -63,7 +63,7 @@ function openDialog({ render, initialFocus, escapeValue, onKey }) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(escapeValue); return; }
       if (e.key === 'Tab') {
         // Keep focus inside the dialog
-        const buttons = [...box.querySelectorAll('button')];
+        const buttons = [...box.querySelectorAll('input, button')];
         const i = buttons.indexOf(document.activeElement);
         const next = e.shiftKey ? (i <= 0 ? buttons.length - 1 : i - 1) : (i === buttons.length - 1 ? 0 : i + 1);
         e.preventDefault();
@@ -79,6 +79,8 @@ function openDialog({ render, initialFocus, escapeValue, onKey }) {
     for (const btn of box.querySelectorAll('button[data-value]')) {
       btn.addEventListener('click', () => close(JSON.parse(btn.dataset.value)));
     }
+    const input = box.querySelector('#ibid-dlg-input');
+    if (input) box.querySelector('#ibid-dlg-confirm')?.addEventListener('click', () => close(input.value));
     box.querySelector(initialFocus)?.focus();
   });
 }
@@ -109,6 +111,35 @@ window.ibidConfirm = function (title, detail, opts = {}) {
         </div>
       </div>`,
   });
+};
+
+/**
+ * Ask for a line of text — returns Promise<string|null> (null when cancelled)
+ * @param {object} [opts] - { value, confirmText, maxLength }
+ */
+window.ibidPrompt = function (title, detail, opts = {}) {
+  const esc = window.IbidUtils.escapeHtml;
+  return openDialog({
+    escapeValue: null,
+    initialFocus: '#ibid-dlg-input',
+    onKey: (e, close) => {
+      if (e.key === 'Enter' && e.target?.id === 'ibid-dlg-input') {
+        e.preventDefault();
+        close(e.target.value);
+      }
+    },
+    render: (ids, c) => `
+      <div style="${BOX(c)}">
+        <p id="${ids.title}" style="font-size:14px;font-weight:600;color:${c.title};margin:0 0 ${detail ? '6px' : '12px'};">${esc(title)}</p>
+        ${detail ? `<p id="${ids.detail}" style="font-size:12px;color:${c.detail};margin:0 0 12px;line-height:1.5;">${esc(detail)}</p>` : ''}
+        <input id="ibid-dlg-input" type="text" maxlength="${Number(opts.maxLength) || 100}" value="${esc(opts.value || '')}" aria-labelledby="${ids.title}"
+          style="width:100%;box-sizing:border-box;padding:6px 8px;margin:0 0 16px;border-radius:6px;font-size:13px;border:1px solid ${c.cancelBorder};background:${c.cancelBg};color:${c.title};">
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button id="ibid-dlg-cancel" type="button" data-value="null" style="${BUTTON}border:1px solid ${c.cancelBorder};background:${c.cancelBg};font-weight:500;color:${c.cancelText};">Cancel</button>
+          <button id="ibid-dlg-confirm" type="button" style="${BUTTON}border:none;font-weight:600;background:#f49707;color:#18181b;">${esc(opts.confirmText || 'Save')}</button>
+        </div>
+      </div>`,
+  }).then((v) => (typeof v === 'string' ? v : null));
 };
 
 /**

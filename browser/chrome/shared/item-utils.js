@@ -42,7 +42,7 @@
     if (!safeHttpUrl(value)) return false;
     const host = new URL(value).hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (!host.includes('.') || host.includes(':')) return false; // single-label or IPv6
-    if (/\.(local|localhost|internal|intranet|lan|home|corp)$/.test(host)) return false;
+    if (/\.(local|localhost|localdomain|internal|intranet|lan|home|corp|test|example|invalid|onion|home\.arpa)$/.test(host)) return false;
     const ip = host.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
     if (ip) {
       const [a, b] = [Number(ip[1]), Number(ip[2])];
@@ -52,6 +52,79 @@
       if (a === 169 && b === 254) return false;
     }
     return true;
+  }
+
+  // Query parameters that identify a visit or a person, not the page
+  const PRIVATE_PARAMS = /^(utm_.*|fbclid|gclid|dclid|msclkid|mc_eid|mc_cid|_ga|_gl|yclid|igshid|ref_?src|token|access_token|auth|key|api_?key|sid|session(id)?|jsessionid|phpsessid|sig|signature|code|state|email|e)$/i;
+
+  /**
+   * The address to send to an outside service that looks up a page: no #fragment, no
+   * user:password, and no query parameters that track the visit or carry a session.
+   */
+  function shareableUrl(value) {
+    const safe = safeHttpUrl(value);
+    if (!safe) return '';
+    const url = new URL(safe);
+    url.hash = '';
+    url.username = '';
+    url.password = '';
+    for (const name of [...url.searchParams.keys()]) {
+      if (PRIVATE_PARAMS.test(name)) url.searchParams.delete(name);
+    }
+    return url.toString().replace(/\?$/, '');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Scholarly API access (optional host permissions)
+  // ---------------------------------------------------------------------------
+
+  const SCHOLARLY_ORIGINS = [
+    'https://arxiv.org/*',
+    'https://export.arxiv.org/*',
+    'https://api.semanticscholar.org/*',
+    'https://en.wikipedia.org/*',
+    'https://doi.org/*',
+  ];
+  const SCHOLARLY_OPT_IN = 'scholarlyAccessOptIn';
+
+  // Firefox counts the <all_urls> content script as access to every site, so the permission
+  // can look granted when the user never chose it. There, the user's own choice is kept too.
+  function permissionAloneIsChoice() {
+    const scripts = globalThis.chrome?.runtime?.getManifest?.().content_scripts || [];
+    return !scripts.some((cs) => (cs.matches || []).includes('<all_urls>'));
+  }
+
+  /** Whether the user has allowed lookups from these optional hosts. */
+  async function hasScholarlyAccess(origins = SCHOLARLY_ORIGINS) {
+    try {
+      if (!(await chrome.permissions.contains({ origins }))) return false;
+      if (permissionAloneIsChoice()) return true;
+      return (await chrome.storage.local.get(SCHOLARLY_OPT_IN))[SCHOLARLY_OPT_IN] === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Ask for access. Call straight from a click: browsers need the click for the prompt. */
+  async function requestScholarlyAccess() {
+    let granted = false;
+    try {
+      granted = await chrome.permissions.request({ origins: SCHOLARLY_ORIGINS });
+    } catch {
+      return false;
+    }
+    if (granted) await chrome.storage.local.set({ [SCHOLARLY_OPT_IN]: true });
+    return granted;
+  }
+
+  /** Take access back: the choice is cleared first, so lookups stop even if removal fails. */
+  async function revokeScholarlyAccess() {
+    await chrome.storage.local.set({ [SCHOLARLY_OPT_IN]: false });
+    try {
+      await chrome.permissions.remove({ origins: SCHOLARLY_ORIGINS });
+    } catch {
+      // Firefox can't remove access its content script implies; the cleared choice covers it
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -218,8 +291,22 @@
     return typeof raw === 'string' ? raw.replace(/[-\s]/g, '').toUpperCase() : '';
   }
 
+  /** [year, month, day] without a month or day that doesn't exist: [2024, 2, 31] → [2024, 2]. */
+  function validDateParts(parts) {
+    const [year, month, day] = parts;
+    if (!(month >= 1 && month <= 12)) return [year];
+    const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    return day >= 1 && day <= last ? [year, month, day] : [year, month];
+  }
+
+  /** A title reduced to its letters and digits, in any script: "Café, Ü!" → "cafeu". */
   function normalizeTitle(title) {
-    return String(title || '').toLowerCase().replace(/[^a-z0-9]/g, '').trim();
+    return String(title || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  }
+
+  /** Long enough for an equal title to mean the same work (CJK titles pack more per character). */
+  function titleIsDistinctive(normalized) {
+    return normalized.length > 10 || (normalized.length >= 4 && /[^\x00-\x7f]/.test(normalized));
   }
 
   /**
@@ -229,12 +316,14 @@
   function findDuplicate(newItem, existing, { matchUrl = true } = {}) {
     const isbn = normalizedIsbn(newItem);
     const title = normalizeTitle(newItem.title);
+    // Chapters carry their book's ISBN, so an ISBN alone doesn't make a chapter a duplicate
+    const isbnCounts = isbn && newItem.type !== 'chapter';
     for (const ex of existing || []) {
       if (newItem.DOI && ex.DOI && String(newItem.DOI).toLowerCase() === String(ex.DOI).toLowerCase()) return ex;
-      if (isbn && isbn === normalizedIsbn(ex)) return ex;
+      if (isbnCounts && ex.type !== 'chapter' && isbn === normalizedIsbn(ex)) return ex;
       if (matchUrl && newItem.URL && ex.URL && newItem.URL === ex.URL
           && !/^https?:\/\/(www\.)?(google|bing|yahoo)\./.test(newItem.URL)) return ex;
-      if (title.length > 10 && title === normalizeTitle(ex.title)) return ex;
+      if (titleIsDistinctive(title) && title === normalizeTitle(ex.title)) return ex;
     }
     return null;
   }
@@ -524,7 +613,7 @@
     if (has('date')) {
       const text = val('date');
       if (!text) delete out.issued;
-      else if (/^\d{1,4}(-\d{1,2}){0,2}$/.test(text)) out.issued = { 'date-parts': [text.split('-').map(Number)] };
+      else if (/^\d{1,4}(-\d{1,2}){0,2}$/.test(text)) out.issued = { 'date-parts': [validDateParts(text.split('-').map(Number))] };
       else {
         // Free text such as "Spring 2024": the formatter needs a year, the text is kept too.
         const year = text.match(/\b(\d{4})\b/);
@@ -1019,6 +1108,7 @@ ${fragment}
     toDisplayItem,
     visitUrl,
     normalizeTitle,
+    validDateParts,
     findDuplicate,
     pickExtras,
     mergeIntoExisting,
@@ -1048,6 +1138,11 @@ ${fragment}
     restoreSnapshot,
     recoverLibraryIfLost,
     bibliographyFile,
+    shareableUrl,
+    SCHOLARLY_ORIGINS,
+    hasScholarlyAccess,
+    requestScholarlyAccess,
+    revokeScholarlyAccess,
     bibliographyHtmlToMarkdown,
     expandPageRange,
     pubmedName,

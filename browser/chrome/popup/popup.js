@@ -84,6 +84,9 @@ let projects = [];
 let intextMode = 'parenthetical';
 let currentProjectId = 'default';
 let existingCitationId = null; // set when page already in library
+let noDateActive = false; // the "n.d." button is on
+let _lookupSeq = 0;  // a new page or rescan makes earlier automatic lookups stale
+let _userEdits = 0;  // counts the user's typing in the form
 
 // ---------------------------------------------------------------------------
 // Init
@@ -104,7 +107,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const prefs = await chrome.storage.local.get(['defaultStyle', 'lastProject']);
   if (prefs.defaultStyle) {
     currentStyle = prefs.defaultStyle;
-    $('#style-selector').value = currentStyle;
+    CitationFormatter.selectStyle($('#style-selector'), currentStyle);
   }
 
   // Load projects
@@ -157,31 +160,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#field-date').addEventListener('input', onDateInput);
   $('#date-precision').addEventListener('change', onDatePrecisionChange);
   // n.d. toggle — disables date input when active
-  let noDateActive = false;
   $('#btn-no-date').addEventListener('click', () => {
-    noDateActive = !noDateActive;
-    const dateInput = $('#field-date');
-    const precision = $('#date-precision');
-    const btn = $('#btn-no-date');
-
-    if (noDateActive) {
-      dateInput.value = '';
-      dateInput.disabled = true;
-      dateInput.classList.add('opacity-40');
-      precision.disabled = true;
-      precision.classList.add('opacity-40');
-      btn.classList.add('bg-saffron-500','text-white','border-saffron-500');
-      btn.classList.remove('text-zinc-500', 'dark:text-zinc-400', 'bg-zinc-50','dark:bg-zinc-800');
-      setDateHint('info', 'No date — citation will show "n.d."');
-    } else {
-      dateInput.disabled = false;
-      dateInput.classList.remove('opacity-40');
-      precision.disabled = false;
-      precision.classList.remove('opacity-40');
-      btn.classList.remove('bg-saffron-500','text-white','border-saffron-500');
-      btn.classList.add('text-zinc-500', 'dark:text-zinc-400', 'bg-zinc-50','dark:bg-zinc-800');
-      clearDateHint();
-    }
+    setNoDate(!noDateActive);
     updatePreview();
   });
 
@@ -202,7 +182,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#btn-cancel-project').addEventListener('click', () => {
     $('#new-project-form').classList.add('hidden');
     $('#new-project-name').value = '';
-    $('#new-project-style').value = '';
+    CitationFormatter.selectStyle($('#new-project-style'), '');
     $('#btn-add-project').classList.remove('hidden');
     $('#btn-new-project').setAttribute('class', BTN_OFF);
   });
@@ -227,7 +207,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Advanced settings → full options page
   $('#btn-advanced-settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
 
-  // Quick settings: default style
+  // Quick settings: default style. Every style is listed, not just the main editions.
+  CitationFormatter.populateStyleSelect($('#qs-style'), globalStyle || undefined);
+  CitationFormatter.populateStyleSelect($('#new-project-style'), '');
   loadQuickSettings();
   $('#qs-style').addEventListener('change', () => {
     globalStyle = $('#qs-style').value;
@@ -280,6 +262,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Auto-update citation on field change
   for (const input of $$('input, select')) {
     input.addEventListener('input', debounce(updatePreview, 300));
+  }
+  // Typing in the form makes an automatic lookup still running fill only the empty fields
+  for (const input of $$('[id^="field-"], #source-type, #date-precision')) {
+    input.addEventListener('input', (e) => { if (e.isTrusted) _userEdits++; });
   }
 
   // Enter copies the bibliography entry when no field or button has focus; Ctrl+Enter
@@ -594,7 +580,34 @@ document.addEventListener('DOMContentLoaded', async () => {
 // Field population
 // ---------------------------------------------------------------------------
 
+/**
+ * "n.d." on: the date field is emptied and locked, and the citation shows no date. A new
+ * page or a rescan turns it off again, and a lookup doesn't fill a date while it is on.
+ */
+function setNoDate(active) {
+  noDateActive = !!active;
+  const dateInput = $('#field-date');
+  const precision = $('#date-precision');
+  const btn = $('#btn-no-date');
+  if (!dateInput || !btn) return;
+  dateInput.disabled = noDateActive;
+  dateInput.classList.toggle('opacity-40', noDateActive);
+  precision.disabled = noDateActive;
+  precision.classList.toggle('opacity-40', noDateActive);
+  btn.setAttribute('aria-pressed', String(noDateActive));
+  for (const c of ['bg-saffron-500', 'text-white', 'border-saffron-500']) btn.classList.toggle(c, noDateActive);
+  for (const c of ['text-zinc-500', 'dark:text-zinc-400', 'bg-zinc-50', 'dark:bg-zinc-800']) btn.classList.toggle(c, !noDateActive);
+  if (noDateActive) {
+    dateInput.value = '';
+    setDateHint('info', 'No date — citation will show "n.d."');
+  } else {
+    clearDateHint();
+  }
+}
+
 function populateFields(meta) {
+  ++_lookupSeq;
+  if (noDateActive) setNoDate(false);
   $('#field-title').value = meta.title || '';
   $('#field-authors').value = formatAuthorsForInput(meta.author || []);
   $('#field-date').value = formatDateForInput(meta.issued);
@@ -615,7 +628,7 @@ function populateFields(meta) {
     $('#field-doi').value = doiVal;
   } else if (meta.ISBN) {
     $('#field-doi').value = meta.ISBN;
-  } else if (meta.URL && meta.URL.length < 200 && /^https?:\/\//i.test(meta.URL)) {
+  } else if (meta.URL && meta.URL.length <= 2048 && /^https?:\/\//i.test(meta.URL)) {
     $('#field-doi').value = meta.URL;
   } else {
     $('#field-doi').value = '';
@@ -701,12 +714,18 @@ function parseAuthorsInput(str) {
 }
 
 function parseDateInput(str) {
-  if (!str.trim()) return undefined;
-  const parts = str.split('-').map(Number).filter((n) => !isNaN(n));
-  if (parts.length > 0) {
-    return { 'date-parts': [parts] };
+  const text = str.trim();
+  if (!text) return undefined;
+  // YYYY, YYYY-MM or YYYY-MM-DD; a month or day that doesn't exist is left out
+  if (/^\d{1,4}(-\d{1,2}){0,2}$/.test(text)) {
+    return { 'date-parts': [IbidUtils.validDateParts(text.split('-').map(Number))] };
   }
-  return { literal: str };
+  // Anything else ("Spring 2024", "c. 1850") is kept as written
+  return { literal: text };
+}
+
+function daysInMonth(year, month) {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
 // ---------------------------------------------------------------------------
@@ -716,6 +735,7 @@ function parseDateInput(str) {
 let _previewTimer = null;
 let _previewSeq = 0;
 let _previewHasCitation = false;
+let _previewNoBib = false; // the style has no bibliography entry, only in-text citations or notes
 async function updatePreview() {
   // Debounce rapid calls (typing, field changes)
   clearTimeout(_previewTimer);
@@ -748,19 +768,27 @@ async function _doUpdatePreview() {
   bib.style.opacity = '0.5';
   intext.style.opacity = '0.5';
 
-  let bibHtml, intextText;
+  let bibHtml, intextText, noBibliography = false, usedFallback = false;
   try {
     const both = await CitationFormatter.formatBoth(item, currentStyle, { html: true, narrative: intextMode === 'narrative' });
-    bibHtml = both.bib;
-    intextText = both.intext;
+    ({ bib: bibHtml, intext: intextText, noBibliography, usedFallback } = both);
   } catch {
     bibHtml = CitationFormatter.formatBibSync(item, currentStyle, { html: true });
     intextText = CitationFormatter.formatIntextSync(item, currentStyle, intextMode === 'narrative');
+    usedFallback = true;
   }
   if (seq !== _previewSeq) return; // the form changed while this was rendering
-  if (bibHtml) bib.innerHTML = IbidUtils.sanitizeRichText(bibHtml);
+  _previewNoBib = noBibliography;
+  if (noBibliography) {
+    bib.innerHTML = '<span class="text-zinc-500 dark:text-zinc-400 italic">This style has no reference-list entry. It formats in-text citations or notes only.</span>';
+  } else if (bibHtml) {
+    bib.innerHTML = IbidUtils.sanitizeRichText(bibHtml);
+  }
   if (intextText) intext.textContent = intextText;
-  _previewHasCitation = !!(bibHtml || intextText);
+  _previewHasCitation = !!((bibHtml && !noBibliography) || intextText);
+  // Say so when the citation engine wasn't available and a basic formatter was used
+  bib.title = usedFallback ? 'Shown with the basic formatter: the citation engine is not available. Reopen Ibid to try again.' : '';
+  bib.classList.toggle('border-dashed', usedFallback);
 
   // Fade back in
   bib.style.opacity = '1';
@@ -783,6 +811,7 @@ async function enhanceMetadata() {
     return;
   }
 
+  ++_lookupSeq; // what the user asked for wins over an automatic lookup still running
   // Show loading state
   $('#enhance-icon').classList.add('hidden');
   $('#enhance-spinner').classList.remove('hidden');
@@ -824,7 +853,7 @@ async function enhanceMetadata() {
       filled.push('authors');
     }
 
-    if (resolved.issued && !$('#field-date').value.trim()) {
+    if (resolved.issued && !noDateActive && !$('#field-date').value.trim()) {
       $('#field-date').value = formatDateForInput(resolved.issued);
       // Update precision to match
       if (resolved.issued['date-parts']?.[0]) {
@@ -951,24 +980,8 @@ function highlightFields(fieldNames) {
 // Optional host permissions — for scholarly API access (arXiv, Semantic Scholar, etc.)
 // ---------------------------------------------------------------------------
 
-const SCHOLARLY_ORIGINS = [
-  'https://arxiv.org/*',
-  'https://export.arxiv.org/*',
-  'https://api.semanticscholar.org/*',
-  'https://en.wikipedia.org/*',
-  'https://doi.org/*',
-];
-
-async function hasScholarlyPermissions() {
-  try {
-    return await chrome.permissions.contains({ origins: SCHOLARLY_ORIGINS });
-  } catch { return false; }
-}
-
-async function requestScholarlyPermissions() {
-  try {
-    return await chrome.permissions.request({ origins: SCHOLARLY_ORIGINS });
-  } catch { return false; }
+function hasScholarlyPermissions() {
+  return IbidUtils.hasScholarlyAccess();
 }
 
 let _permissionHintLocked = false;
@@ -993,7 +1006,7 @@ async function ensureScholarlyPermissions(forcedHint = false) {
         { label: 'Skip', action: () => {
           // Collapse to hint bar
           _permissionHintLocked = true;
-          const link = `<a href="${settingsUrl}" target="_blank" class="underline text-saffron-700 dark:text-saffron-400 hover:text-saffron-800">Grant API access in settings</a>`;
+          const link = `<a href="${settingsUrl}" target="_blank" class="underline text-saffron-700 dark:text-saffron-400 hover:text-saffron-800">Allow access in Settings</a>`;
           const bar = $('#hint-bar');
           const text = $('#hint-text');
           if (bar && text) {
@@ -1013,6 +1026,17 @@ async function ensureScholarlyPermissions(forcedHint = false) {
 // ---------------------------------------------------------------------------
 
 async function tryAutoEnhance() {
+  // Settings can turn automatic lookups off: then nothing is sent until the user presses Enhance
+  const { autoLookup } = await chrome.storage.local.get('autoLookup');
+  if (autoLookup === false) return;
+  const seq = ++_lookupSeq;
+  const editsAtStart = _userEdits;
+  // A lookup that comes back after a newer one started is dropped. One that comes back after
+  // the user has typed only fills fields that are still empty, so it never undoes their edits.
+  const apply = (resolved, source, opts = {}) => {
+    if (seq !== _lookupSeq) return;
+    applyResolved(resolved, source, { ...opts, fillEmptyOnly: opts.fillEmptyOnly || _userEdits !== editsAtStart });
+  };
   const doiField = $('#field-doi').value.trim();
   // Check if DOI field has an actual identifier (not just a URL)
   const isIdentifier = doiField && (
@@ -1030,7 +1054,7 @@ async function tryAutoEnhance() {
       try {
         const res = await chrome.runtime.sendMessage({ action: 'resolveByTitle', title, strict: true });
         if (res?.resolved) {
-          applyResolved(res.resolved, res.source, { fillEmptyOnly: true });
+          apply(res.resolved, res.source, { fillEmptyOnly: true });
           if (res.resolved._needsPermissions) await ensureScholarlyPermissions();
           return true;
         }
@@ -1046,7 +1070,7 @@ async function tryAutoEnhance() {
       try {
         const res = await chrome.runtime.sendMessage({ action: 'resolve', identifier: doiField });
         if (res?.resolved) {
-          applyResolved(res.resolved, res.source);
+          apply(res.resolved, res.source);
           if (res.resolved._needsPermissions) await ensureScholarlyPermissions();
           return;
         }
@@ -1065,7 +1089,7 @@ async function tryAutoEnhance() {
   } catch {}
 
   if (result?.resolved) {
-    applyResolved(result.resolved, result.source);
+    apply(result.resolved, result.source);
     if (result.resolved._needsPermissions) await ensureScholarlyPermissions();
     return;
   }
@@ -1106,7 +1130,7 @@ function applyResolved(resolved, source, { fillEmptyOnly = false } = {}) {
     }
   }
 
-  if (resolved.issued) {
+  if (resolved.issued && !noDateActive) {
     const curDate = current('#field-date');
     const resolvedDate = formatDateForInput(resolved.issued);
     if (!curDate || (resolvedDate.length > curDate.length)) {
@@ -1166,7 +1190,7 @@ async function copyFromPreview(selector, button, { rich }) {
   _copying = true;
   try {
     await renderPreviewNow();
-    if (!_previewHasCitation) {
+    if (!_previewHasCitation || (selector === '#citation-preview' && _previewNoBib)) {
       flashButton(button, 'Nothing to copy');
       return;
     }
@@ -1222,7 +1246,7 @@ async function addToProject({ update = false } = {}) {
   const missing = [];
   if (!title) missing.push('title');
   if (!authors) missing.push('author');
-  if (!date) missing.push('date');
+  if (!date && !noDateActive) missing.push('date'); // "n.d." is an answer, not a gap
 
   if (missing.length > 0) {
     const proceed = await ibidConfirm(
@@ -1366,23 +1390,33 @@ async function saveNewEntry(item, citations, { checkDuplicates = false } = {}) {
 
 function onStyleChange() {
   currentStyle = $('#style-selector').value;
-
-  // If a project is selected and it has its own style, update the project style
-  const project = projects.find((p) => p.id === currentProjectId);
-  if (project && currentProjectId !== 'default') {
-    project.defaultStyle = currentStyle;
-    chrome.storage.local.set({ projects });
-    updateStyleSource('Project');
-  } else {
-    // Update global default
-    globalStyle = currentStyle;
-    chrome.storage.local.set({ defaultStyle: currentStyle });
-    updateStyleSource('Global');
-  }
-
-  // Sync quick settings dropdown
-  $('#qs-style').value = currentStyle;
+  saveStyleChoice(currentStyle);
+  CitationFormatter.selectStyle($('#qs-style'), currentStyle);
   updatePreview();
+}
+
+/**
+ * Keep a style picked in the popup. A project that has its own style keeps the choice (the
+ * badge says "Project"); otherwise it becomes the default style. Projects are read again
+ * under the library lock, so a project changed in another page meanwhile isn't undone.
+ */
+async function saveStyleChoice(styleId) {
+  const projectId = currentProjectId;
+  const target = await IbidUtils.withLibraryLock(async () => {
+    const { projects: saved = [] } = await chrome.storage.local.get('projects');
+    const list = Array.isArray(saved) ? saved : [];
+    const project = list.find((p) => p?.id === projectId);
+    if (projectId !== 'default' && project?.defaultStyle) {
+      project.defaultStyle = styleId;
+      await chrome.storage.local.set({ projects: list });
+      projects = list;
+      return 'Project';
+    }
+    await chrome.storage.local.set({ defaultStyle: styleId });
+    return 'Global';
+  });
+  if (target === 'Global') globalStyle = styleId;
+  updateStyleSource(target);
 }
 
 // ---------------------------------------------------------------------------
@@ -1446,6 +1480,13 @@ function validateDateInput(raw) {
     return;
   }
 
+  // Words ("Spring 2024", "c. 1850") are kept as written
+  if (!/^\d{1,4}(-\d{0,2}){0,2}$/.test(raw)) {
+    setDateHint(/\d{4}/.test(raw) ? 'info' : 'warn', /\d{4}/.test(raw)
+      ? 'Kept as written'
+      : 'No year found. Use YYYY, YYYY-MM or YYYY-MM-DD, or words such as Spring 2024');
+    return;
+  }
   const parts = raw.split('-');
   const year = parseInt(parts[0], 10);
 
@@ -1471,11 +1512,12 @@ function validateDateInput(raw) {
       return;
     }
 
-    // Day validation
+    // Day validation, against the length of that month
     if (parts.length >= 3) {
       const day = parseInt(parts[2], 10);
-      if (isNaN(day) || day < 1 || day > 31) {
-        setDateHint('warn', 'Invalid day (1-31)');
+      const last = daysInMonth(year, month);
+      if (isNaN(day) || day < 1 || day > last) {
+        setDateHint('warn', `That month has ${last} days. The day will be left out.`);
         return;
       }
     }
@@ -1893,7 +1935,7 @@ function styleItemHtml(s, isRecent) {
 
 function selectStyle(styleId, styleName) {
   currentStyle = styleId;
-  $('#style-selector').value = styleId;
+  CitationFormatter.selectStyle($('#style-selector'), styleId);
   updatePickerLabel();
   $('#style-picker-dropdown').classList.add('hidden');
 
@@ -1901,23 +1943,8 @@ function selectStyle(styleId, styleName) {
   recentStyleIds = [styleId, ...recentStyleIds.filter(id => id !== styleId)].slice(0, 8);
   chrome.storage.local.set({ recentStyles: recentStyleIds });
 
-  // A project with its own style keeps the choice; otherwise it becomes the default
-  const project = projects.find((p) => p.id === currentProjectId);
-  if (project && project.defaultStyle && currentProjectId !== 'default') {
-    project.defaultStyle = styleId;
-    chrome.storage.local.set({ projects });
-    updateStyleSource('Project');
-  } else {
-    globalStyle = styleId;
-    chrome.storage.local.set({ defaultStyle: styleId });
-    updateStyleSource('Global');
-  }
-
-  // Sync quick settings
-  const qsStyle = $('#qs-style');
-  if (qsStyle.querySelector(`option[value="${styleId}"]`)) {
-    qsStyle.value = styleId;
-  }
+  saveStyleChoice(styleId);
+  CitationFormatter.selectStyle($('#qs-style'), styleId);
 
   updatePreview();
   updateFieldRelevance();
@@ -2225,12 +2252,12 @@ async function checkIfInLibrary(meta) {
       }
       // Keep Add button as "Add" so user can still add to a different project
       // The Update button in the badge handles updating the existing entry
-      if (addLabel) addLabel.textContent = 'Add';
+      if (addLabel) setButtonLabel(addLabel, 'Add');
       if (addIcon) addIcon.innerHTML = '<path d="M12 5v14M5 12h14"/>';
     } else {
       existingCitationId = null;
       if (badge) badge.classList.add('hidden');
-      if (addLabel) addLabel.textContent = 'Add';
+      if (addLabel) setButtonLabel(addLabel, 'Add');
       if (addIcon) addIcon.innerHTML = '<path d="M12 5v14M5 12h14"/>';
       addBtn?.classList.remove('bg-emerald-500','hover:bg-emerald-600');
       addBtn?.classList.add('bg-saffron-500','hover:bg-saffron-600');
@@ -2276,20 +2303,28 @@ async function cacheCurrentFields() {
   }
 }
 
+/** Set a button label's text; during a flash, the text it goes back to afterwards. */
+function setButtonLabel(label, text) {
+  if (label._flashOriginal !== undefined) label._flashOriginal = text;
+  else label.textContent = text;
+}
+
 function flashButton(selector, text, success = false) {
-  const btn = $(selector);
+  const btn = typeof selector === 'string' ? $(selector) : selector;
   if (!btn) return;
-  // Keep the button's own markup (icons, inner spans) to put back, even if it flashes again
-  if (btn._flashOriginal === undefined) btn._flashOriginal = btn.innerHTML;
+  // Only the label's text changes: the icon and the label element itself stay, so code that
+  // updates the label (checkIfInLibrary) keeps working, and a second flash restores correctly
+  const label = btn.querySelector('[data-flash-label]') || btn;
+  if (label._flashOriginal === undefined) label._flashOriginal = label.textContent;
   clearTimeout(btn._flashTimer);
-  btn.textContent = text;
+  label.textContent = text;
   if (success) {
     btn.classList.add('bg-emerald-500');
     btn.classList.remove('bg-saffron-500');
   }
   btn._flashTimer = setTimeout(() => {
-    btn.innerHTML = btn._flashOriginal;
-    btn._flashOriginal = undefined;
+    label.textContent = label._flashOriginal;
+    label._flashOriginal = undefined;
     if (success) {
       btn.classList.remove('bg-emerald-500');
       btn.classList.add('bg-saffron-500');
@@ -2346,14 +2381,17 @@ function resolveStyle() {
     currentStyle = globalStyle;
     updateStyleSource('Global');
   }
-  $('#style-selector').value = currentStyle;
-  $('#qs-style').value = currentStyle;
+  CitationFormatter.selectStyle($('#style-selector'), currentStyle);
+  CitationFormatter.selectStyle($('#qs-style'), currentStyle);
   if (typeof updatePickerLabel === 'function') updatePickerLabel();
 }
 
 function updateStyleSource(source) {
   const badge = $('#style-source');
   badge.textContent = source;
+  badge.title = source === 'Project'
+    ? 'This project has its own style: picking a style changes the project\'s style'
+    : 'Picking a style changes your default style';
   badge.classList.remove('hidden');
   if (source === 'Project') {
     badge.className = 'text-[10px] font-medium px-1.5 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400';
@@ -2426,7 +2464,7 @@ async function loadQuickSettings() {
   const settings = await chrome.storage.local.get(['defaultStyle', 'defaultLocale', 'theme']);
   if (settings.defaultStyle) {
     globalStyle = settings.defaultStyle;
-    $('#qs-style').value = globalStyle;
+    CitationFormatter.selectStyle($('#qs-style'), globalStyle);
     // Don't override currentStyle here — resolveStyle() handles it
   }
   if (settings.defaultLocale) {

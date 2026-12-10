@@ -7,6 +7,7 @@ use hayagriva::types::{
     Person, PersonRole, PersonsWithRoles, Publisher, QualifiedUrl, SerialNumber,
 };
 use hayagriva::citationberg::{FontStyle, FontVariant, FontWeight, TextDecoration, VerticalAlign};
+use hayagriva::citationberg::taxonomy::Season;
 use hayagriva::{
     BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, ElemChild, ElemChildren,
     Entry, Formatting,
@@ -94,20 +95,68 @@ fn convert_names(names: &Option<Vec<Name>>) -> Vec<Person> {
         .unwrap_or_default()
 }
 
+fn days_in_month(year: i32, month: i32) -> i32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+fn season_from(value: &str) -> Option<Season> {
+    let v = value.trim().to_lowercase();
+    if let Ok(n) = v.parse::<u8>() {
+        return Season::try_from_csl_number(n).ok();
+    }
+    if v.contains("spring") { return Some(Season::Spring); }
+    if v.contains("summer") { return Some(Season::Summer); }
+    if v.contains("autumn") || v.contains("fall") { return Some(Season::Autumn); }
+    if v.contains("winter") { return Some(Season::Winter); }
+    None
+}
+
+/// The first four-digit year in free text ("Spring 2024", "c. 1850"), if any.
+fn year_in(text: &str) -> Option<i32> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        let run = bytes[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if run == 4 {
+            return text[i..i + 4].parse().ok();
+        }
+        i += run.max(1);
+    }
+    None
+}
+
+/// A CSL date as hayagriva's. Saved data can hold anything, so a month or day that doesn't
+/// exist is left out rather than passed on, and a literal date ("Spring 2024") keeps its
+/// year and season instead of becoming "n.d.".
 fn convert_date(date: &Option<DateVariable>) -> Option<Date> {
     let dv = date.as_ref()?;
-    let parts = dv.date_parts.as_ref()?;
-    if parts.is_empty() || parts[0].is_empty() {
-        return None;
-    }
-    let dp = &parts[0];
+    let season = dv
+        .season
+        .as_ref()
+        .and_then(|s| season_from(&s.to_string()))
+        .or_else(|| dv.literal.as_deref().and_then(season_from));
+    let first = dv.date_parts.as_ref().and_then(|p| p.first()).filter(|p| !p.is_empty());
+    let (year, month, day) = match first {
+        Some(dp) => {
+            let year = dp[0];
+            let month = dp.get(1).copied().filter(|m| (1..=12).contains(m));
+            let day = month.and(dp.get(2).copied()).filter(|d| *d >= 1 && *d <= days_in_month(year, month.unwrap_or(1)));
+            (year, month, day)
+        }
+        None => (year_in(dv.literal.as_deref()?)?, None, None),
+    };
     Some(Date {
-        year: dp[0] as i32,
+        year,
         // CSL-JSON months are 1-indexed (Jan=1), hayagriva is 0-indexed (Jan=0)
-        month: dp.get(1).copied().map(|m| (m as u8).saturating_sub(1)),
-        day: dp.get(2).copied().map(|d| (d as u8).saturating_sub(1)),
-        approximate: false,
-        season: None,
+        month: month.map(|m| (m - 1) as u8),
+        day: day.map(|d| (d - 1) as u8),
+        approximate: dv.circa.unwrap_or(false),
+        season,
     })
 }
 

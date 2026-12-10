@@ -49,17 +49,17 @@
   "commands": {
     "cite-page": {
       "suggested_key": {
-        "default": "Ctrl+Shift+C",
-        "mac": "Command+Shift+C"
+        "default": "Alt+Shift+C",
+        "mac": "Alt+Shift+C"
       },
       "description": "Cite current page"
     },
-    "_execute_side_panel": {
+    "open-side-panel": {
       "suggested_key": {
-        "default": "Ctrl+Shift+S",
-        "mac": "Command+Shift+S"
+        "default": "Alt+Shift+L",
+        "mac": "Alt+Shift+L"
       },
-      "description": "Open side panel"
+      "description": "Open your library in the side panel"
     }
   }
 }

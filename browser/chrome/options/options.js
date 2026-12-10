@@ -18,46 +18,41 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.storage.local.set({ floatButtonEnabled: $('#opt-float').checked });
   });
 
+  $('#opt-autolookup').addEventListener('change', () => {
+    chrome.storage.local.set({ autoLookup: $('#opt-autolookup').checked });
+  });
   $('#opt-autoadd').addEventListener('change', () => {
     chrome.storage.local.set({ autoAddToProject: $('#opt-autoadd').checked });
   });
 
-  // Scholarly API permissions
-  const SCHOLARLY_ORIGINS = [
-    'https://arxiv.org/*',
-    'https://export.arxiv.org/*',
-    'https://api.semanticscholar.org/*',
-    'https://en.wikipedia.org/*',
-    'https://doi.org/*',
-  ];
+  // Scholarly API access (see IbidUtils.hasScholarlyAccess)
 
   function updateApiStatus(granted) {
     const btn = $('#btn-grant-api');
     const status = $('#api-status');
-    if (granted) {
-      btn.textContent = 'Granted';
-      btn.disabled = true;
-      btn.classList.add('opacity-50');
-      status.textContent = 'arXiv, DOI.org, Semantic Scholar, Wikipedia';
-      status.classList.add('text-green-600');
-    } else {
-      btn.textContent = 'Grant API access';
-      btn.disabled = false;
-      status.textContent = 'Not granted — some features limited';
-    }
+    btn.disabled = false;
+    btn.classList.remove('opacity-50');
+    btn.textContent = granted ? 'Turn off' : 'Allow access';
+    btn.dataset.granted = granted ? '1' : '';
+    status.textContent = granted ? 'Allowed: arXiv, doi.org, Semantic Scholar, Wikipedia' : 'Not allowed. Lookups use Crossref, OpenAlex, Open Library and NCBI only.';
   }
 
-  chrome.permissions.contains({ origins: SCHOLARLY_ORIGINS }, updateApiStatus);
+  IbidUtils.hasScholarlyAccess().then(updateApiStatus);
 
   $('#btn-grant-api').addEventListener('click', async () => {
-    const granted = await chrome.permissions.request({ origins: SCHOLARLY_ORIGINS });
-    updateApiStatus(granted);
+    if ($('#btn-grant-api').dataset.granted) {
+      await IbidUtils.revokeScholarlyAccess();
+    } else {
+      await IbidUtils.requestScholarlyAccess();
+    }
+    updateApiStatus(await IbidUtils.hasScholarlyAccess());
   });
 
   // Backup
   $('#btn-backup').addEventListener('click', async () => {
     const data = await chrome.storage.local.get(null);
     delete data.librarySnapshots; // copies kept on this device; the file has the library itself
+    delete data.scholarlyAccessOptIn;
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -104,6 +99,7 @@ document.addEventListener('DOMContentLoaded', () => {
       // which belong to this device and are kept as they are.
       const restore = { ...data };
       delete restore.librarySnapshots;
+      delete restore.scholarlyAccessOptIn; // a choice made on this device, not part of a library
       try {
         await IbidUtils.withLibraryLock(async () => {
           if (check.hasCitations) await IbidUtils.takeSnapshot('Before restoring a backup file');
@@ -207,12 +203,15 @@ async function loadSettings() {
     'defaultLocale',
     'floatButtonEnabled',
     'autoAddToProject',
+    'autoLookup',
   ]);
 
-  if (settings.defaultStyle) $('#opt-style').value = settings.defaultStyle;
+  // Every style is listed; an ID saved by an older version selects its current style
+  await CitationFormatter.populateStyleSelect($('#opt-style'), settings.defaultStyle || 'apa');
   if (settings.defaultLocale) $('#opt-locale').value = settings.defaultLocale;
   $('#opt-float').checked = settings.floatButtonEnabled ?? false;
   $('#opt-autoadd').checked = settings.autoAddToProject ?? false;
+  $('#opt-autolookup').checked = settings.autoLookup !== false; // on unless turned off
 }
 
 async function renderSnapshots() {

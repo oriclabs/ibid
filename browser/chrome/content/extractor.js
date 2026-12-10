@@ -76,69 +76,98 @@ window.__ibidExtractorLoaded = true;
   // JSON-LD
   // -------------------------------------------------------------------------
 
-  const JSON_LD_TYPES = ['ScholarlyArticle', 'Article', 'NewsArticle', 'BlogPosting', 'WebPage'];
+  // Most specific first: a page usually has a WebPage node and an Article node, and the
+  // Article node describes what is being cited
+  const JSON_LD_TYPES = [
+    'ScholarlyArticle', 'MedicalScholarlyArticle', 'NewsArticle', 'ReportageNewsArticle',
+    'AnalysisNewsArticle', 'BlogPosting', 'TechArticle', 'Article', 'WebPage',
+  ];
+  const JSON_LD_CSL_TYPE = {
+    ScholarlyArticle: 'article-journal', MedicalScholarlyArticle: 'article-journal',
+    NewsArticle: 'article-newspaper', ReportageNewsArticle: 'article-newspaper',
+    AnalysisNewsArticle: 'article-newspaper', BlogPosting: 'post-weblog',
+  };
 
   function extractJsonLd(meta) {
-    const scripts = document.querySelectorAll(
-      'script[type="application/ld+json"]'
-    );
-    for (const script of scripts) {
+    // Every node from every block. A block can hold one object, a list, or a @graph
+    const nodes = [];
+    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
       try {
-        // A block can hold one object, a list, or a @graph, and the article is often not first
-        const nodes = [].concat(JSON.parse(script.textContent))
-          .flatMap((n) => (n && n['@graph'] ? [].concat(n['@graph']) : [n]));
-
-        for (const data of nodes) {
-        if (!data || typeof data !== 'object') continue;
-        const types = [].concat(data['@type'] || []);
-        const type = types.find((t) => JSON_LD_TYPES.includes(t));
-        if (type) {
-          meta.title = meta.title || data.headline || data.name;
-          meta['container-title'] =
-            meta['container-title'] ||
-            data.publisher?.name ||
-            data.isPartOf?.name;
-          const doiSources = [].concat(data.sameAs || [], data.identifier || [])
-            .map((v) => (typeof v === 'string' ? v : v?.value || ''))
-            .join(' ');
-          const doiMatch = doiSources.match(/10\.\d{4,}\/[^\s"'<>]+/);
-          if (doiMatch) meta.DOI = meta.DOI || doiMatch[0].replace(/[.,;:)\]}>]+$/, '');
-
-          if (data.datePublished) {
-            meta.issued = meta.issued || parseDate(data.datePublished);
-          }
-
-          // Several blocks can describe the same article, so only take authors once
-          if (data.author && meta.author.length === 0) {
-            const authors = Array.isArray(data.author)
-              ? data.author
-              : [data.author];
-            for (const a of authors) {
-              if (typeof a === 'string') {
-                meta.author.push(parseName(a));
-              } else if (a.name) {
-                meta.author.push(parseName(a.name));
-              } else if (a.givenName || a.familyName) {
-                meta.author.push({
-                  given: a.givenName || null,
-                  family: a.familyName || null,
-                });
-              }
-            }
-          }
-
-          if (data.description) {
-            meta.abstract = meta.abstract || data.description;
-          }
-
-          // Detect source type from schema type
-          if (type === 'ScholarlyArticle') meta.type = 'article-journal';
-          else if (type === 'NewsArticle') meta.type = 'article-newspaper';
-          else if (type === 'BlogPosting') meta.type = 'post-weblog';
-        }
-        }
+        const collect = (n) => {
+          if (Array.isArray(n)) { n.forEach(collect); return; }
+          if (!n || typeof n !== 'object') return;
+          nodes.push(n);
+          if (n['@graph']) collect(n['@graph']);
+        };
+        collect(JSON.parse(script.textContent));
       } catch (e) {
         // Ignore malformed JSON-LD
+      }
+    }
+    if (!nodes.length) return;
+
+    // Nodes often point at each other ({"@id": "#author"}) instead of repeating themselves
+    const byId = new Map();
+    for (const n of nodes) if (typeof n['@id'] === 'string' && Object.keys(n).length > 1) byId.set(n['@id'], n);
+    const resolve = (v) => (v && typeof v === 'object' && !Array.isArray(v) && v['@id'] && Object.keys(v).length === 1
+      ? byId.get(v['@id']) || v : v);
+    const list = (v) => [].concat(v ?? []).map(resolve).filter(Boolean);
+    const typesOf = (n) => [].concat(n?.['@type'] || []);
+    const rank = (n) => {
+      const ranks = typesOf(n).map((t) => JSON_LD_TYPES.indexOf(t)).filter((i) => i >= 0);
+      return ranks.length ? Math.min(...ranks) : -1;
+    };
+
+    const candidates = nodes.filter((n) => rank(n) >= 0).sort((a, b) => rank(a) - rank(b));
+    let typeSet = false;
+    for (const data of candidates) {
+      const type = JSON_LD_TYPES[rank(data)];
+      const isPage = type === 'WebPage';
+      const title = data.headline || data.name;
+      if (typeof title === 'string') meta.title = meta.title || title;
+
+      // The journal, volume and issue sit up the isPartOf chain (issue → volume → periodical)
+      let part = resolve(data.isPartOf);
+      for (let depth = 0; part && typeof part === 'object' && depth < 4; depth++) {
+        const t = typesOf(part);
+        if (t.includes('PublicationIssue') && part.issueNumber != null) meta.issue = meta.issue || String(part.issueNumber);
+        if (t.includes('PublicationVolume') && part.volumeNumber != null) meta.volume = meta.volume || String(part.volumeNumber);
+        if ((t.includes('Periodical') || t.includes('Newspaper')) && typeof part.name === 'string') {
+          meta['container-title'] = meta['container-title'] || part.name;
+        }
+        part = resolve(part.isPartOf);
+      }
+      const publisher = list(data.publisher)[0];
+      if (!isPage && typeof publisher?.name === 'string') {
+        meta['container-title'] = meta['container-title'] || publisher.name;
+      }
+
+      const doiSources = [].concat(data.sameAs || [], data.identifier || [], data.url || [])
+        .map((v) => (typeof v === 'string' ? v : v?.value || ''))
+        .join(' ');
+      const doiMatch = doiSources.match(/10\.\d{4,}\/[^\s"'<>]+/);
+      if (doiMatch) meta.DOI = meta.DOI || doiMatch[0].replace(/[.,;:)\]}>]+$/, '');
+
+      if (data.datePublished) meta.issued = meta.issued || parseDate(data.datePublished);
+
+      // Several nodes can describe the same work, so only take authors once
+      if (meta.author.length === 0) {
+        for (const a of list(data.author)) {
+          if (typeof a === 'string') meta.author.push(parseName(a));
+          else if (a.givenName || a.familyName) {
+            meta.author.push({ given: a.givenName || null, family: a.familyName || null });
+          } else if (typeof a.name === 'string') {
+            meta.author.push(typesOf(a).includes('Organization') ? { literal: a.name } : parseName(a.name));
+          }
+        }
+      }
+
+      if (typeof data.description === 'string') meta.abstract = meta.abstract || data.description;
+
+      // Detect source type from schema type (the most specific node decides)
+      if (JSON_LD_CSL_TYPE[type] && !typeSet) {
+        meta.type = JSON_LD_CSL_TYPE[type];
+        typeSet = true;
       }
     }
   }

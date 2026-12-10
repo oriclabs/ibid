@@ -67,7 +67,7 @@ Import & Export
 
 Additional
   - Dark mode
-  - Keyboard shortcuts (Ctrl+Shift+C to cite)
+  - Keyboard shortcuts (Alt+Shift+C to cite, Alt+Shift+L for your library)
   - Context menu integration
   - Session persistence — reopen the popup without losing your work
 

@@ -2382,8 +2382,8 @@ test.describe('Phase 11 — Resolver & PDF Improvements', () => {
     expect(grantBtn).toBeTruthy();
     const btnText = await grantBtn.textContent();
     // In dev mode, permissions are auto-granted
-    expect(btnText.trim()).toMatch(/Grant|Granted/i);
-    log('Phase 11: API Access', 'Options page has Grant API button', 'PASS', btnText.trim());
+    expect(btnText.trim()).toMatch(/Allow access|Turn off/i);
+    log('Phase 11: API Access', 'Options page has Allow access / Turn off button', 'PASS', btnText.trim());
 
     const statusEl = await page.$('#api-status');
     expect(statusEl).toBeTruthy();
@@ -2553,6 +2553,10 @@ test.describe('Phase 11 — Resolver & PDF Improvements', () => {
     expect(manifest.optional_permissions).toContain('https://arxiv.org/*');
     expect(manifest.optional_host_permissions).toBeUndefined();
     expect(manifest.permissions).not.toContain('sidePanel');
+    // A new permission would hold the Firefox update until each user approves it
+    expect(manifest.permissions).not.toContain('unlimitedStorage');
+    expect(manifest.browser_specific_settings.gecko.id).toBe('ibid@ibid.tools');
+    expect(manifest.browser_specific_settings.gecko.strict_min_version).toBe('115.0');
     expect(manifest.commands['_execute_sidebar_action']).toBeTruthy();
     expect(manifest.commands['_execute_side_panel']).toBeUndefined();
 

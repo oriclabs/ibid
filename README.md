@@ -66,7 +66,7 @@ Ibid fixes all of these. All processing happens locally in your browser via Rust
 ### Other
 - **Omnibox** — type `cite` in the address bar to search or resolve identifiers
 - **Context menu** — right-click to cite pages or links, look up a selected DOI/ISBN, or import selected DOIs
-- **Keyboard shortcuts** — `Ctrl+Shift+C` to cite, `Enter` to copy, `Ctrl+Shift+S` for side panel
+- **Keyboard shortcuts** — `Alt+Shift+C` to cite, `Alt+Shift+L` for the library side panel, `Enter` to copy (shortcuts can be changed in the browser's extension shortcuts page)
 - **Citation count badge** — saffron badge on the icon shows your library size
 - **Dark mode** — follows system or manual toggle (Light/System/Dark)
 - **First-run onboarding** — welcome page with getting started guide

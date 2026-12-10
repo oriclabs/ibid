@@ -203,8 +203,10 @@ const CitationFormatter = (() => {
         styleId,
         item: IbidUtils.toDisplayItem(item),
       });
-      if (res?.error || !res?.bibliography) return null;
-      return { bib: res.bibliography, bibHtml: res.bibliographyHtml, intext: res.intext };
+      // A style can have no bibliography (Bluebook inline, note styles): an empty entry with
+      // an in-text citation is a real result, not a failure to fall back from
+      if (!res || res.error || (!res.bibliography && !res.intext)) return null;
+      return { bib: res.bibliography || '', bibHtml: res.bibliographyHtml || '', intext: res.intext || '' };
     } catch {
       return null;
     }
@@ -242,7 +244,8 @@ const CitationFormatter = (() => {
   async function formatBib(item, styleId, opts = {}) {
     // Try WASM first
     const wasm = await wasmFormatBoth(item, styleId);
-    if (wasm?.bib) {
+    if (wasm) {
+      // '' for a style with no bibliography
       return opts.html ? IbidUtils.sanitizeRichText(wasm.bibHtml || esc(wasm.bib)) : wasm.bib;
     }
     // JS fallback — resolve to family
@@ -295,7 +298,7 @@ const CitationFormatter = (() => {
     // Use WASM bib if available, otherwise JS
     let bib;
     const shown = IbidUtils.toDisplayItem(item);
-    if (wasm?.bib) {
+    if (wasm) {
       bib = opts.html ? IbidUtils.sanitizeRichText(wasm.bibHtml || esc(wasm.bib)) : wasm.bib;
     } else {
       bib = opts.html ? jsBibHtml(shown, family) : jsBibText(shown, family);
@@ -311,7 +314,9 @@ const CitationFormatter = (() => {
       intext = jsIntext(item, family, false);
     }
 
-    return { bib, intext };
+    // noBibliography: the style has no reference list entry for this item.
+    // usedFallback: the engine was unavailable, so a basic formatter made this.
+    return { bib, intext, noBibliography: !!wasm && !wasm.bib, usedFallback: !wasm };
   }
 
   /**
@@ -319,6 +324,7 @@ const CitationFormatter = (() => {
    * Returns HTML string.
    */
   async function buildStyleOptions(selectedId) {
+    selectedId = IbidUtils.canonicalStyleId(selectedId);
     const styles = await getStyles();
     if (!styles.length) {
       // Fallback to 6 basic families
@@ -347,10 +353,30 @@ const CitationFormatter = (() => {
   }
 
   /**
-   * Populate a <select> element with all bundled styles.
+   * Fill a <select> with every style (keeping a first "use the default" option, value ""),
+   * and select one. Saved IDs from older versions (apa7, mla9…) match their current style.
    */
   async function populateStyleSelect(selectEl, selectedId) {
-    selectEl.innerHTML = await buildStyleOptions(selectedId || 'apa');
+    if (!selectEl) return;
+    const wanted = selectedId === undefined ? selectEl.value : selectedId;
+    const blank = selectEl.querySelector('option[value=""]');
+    selectEl.innerHTML = (blank ? blank.outerHTML : '') + await buildStyleOptions(wanted || 'apa');
+    selectStyle(selectEl, wanted);
+  }
+
+  /** Select a style in a <select>, by any ID it has been saved under; adds it if missing. */
+  function selectStyle(selectEl, styleId) {
+    if (!selectEl) return;
+    if (!styleId) {
+      if (selectEl.querySelector('option[value=""]')) selectEl.value = '';
+      return;
+    }
+    const id = IbidUtils.canonicalStyleId(styleId);
+    if (![...selectEl.options].some((o) => o.value === id)) {
+      // A downloaded or custom style the list doesn't have: still show it rather than a blank
+      selectEl.add(new Option(id, id));
+    }
+    selectEl.value = id;
   }
 
   // -------------------------------------------------------------------------
@@ -594,6 +620,7 @@ const CitationFormatter = (() => {
     getStyles,
     buildStyleOptions,
     populateStyleSelect,
+    selectStyle,
     createStylePicker,
     trackRecentStyle,
   };
