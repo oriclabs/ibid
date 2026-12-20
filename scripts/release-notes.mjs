@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 export function sectionFor(changelog, version) {
   const lines = changelog.split(/\r?\n/);
-  const start = lines.findIndex((l) => new RegExp(`^## v?${version.replace(/\./g, "\\.")}(\\s|$)`).test(l));
+  const start = lines.findIndex((l) => new RegExp(`^## v?${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`).test(l));
   if (start < 0) return null;
   let end = lines.findIndex((l, i) => i > start && /^## /.test(l));
   if (end < 0) end = lines.length;

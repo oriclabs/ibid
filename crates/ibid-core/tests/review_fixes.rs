@@ -553,3 +553,20 @@ fn cached_styles_render_the_same() {
     assert!(hayagriva_renderer::render_all(&item, "<style>").is_err());
     assert!(hayagriva_renderer::render_all(&item, "<style>").is_err());
 }
+
+#[test]
+fn bibtex_and_separates_names_in_any_case() {
+    let r = bibtex::parse_bibtex(
+        "@article{k, title = {T}, author = {Lovelace, Ada AND Smith, John And Doe, Jane and {Black and Decker}}}",
+    );
+    let item = &r.entries[0].item;
+    let names = item.author.as_ref().expect("authors");
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert_eq!((names[1].family.as_deref(), names[1].given.as_deref()), (Some("Smith"), Some("John")));
+    assert_eq!((names[2].family.as_deref(), names[2].given.as_deref()), (Some("Doe"), Some("Jane")));
+    // Inside braces "and" is part of the name
+    assert_eq!(names[3].literal.as_deref(), Some("Black and Decker"));
+    // A name that merely contains the letters is not split
+    let r = bibtex::parse_bibtex("@book{k, title = {T}, author = {Sandy Anderson}}");
+    assert_eq!(r.entries[0].item.author.as_ref().unwrap().len(), 1);
+}

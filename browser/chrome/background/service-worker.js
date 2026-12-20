@@ -64,6 +64,35 @@ const wasmInit = initWasm();
 // Editions that ship as their own file but aren't in the style list
 const EXTRA_STYLE_FILES = { 'mla8': 'styles/csl/mla8.csl' };
 
+// A PDF larger than this isn't read for its text (the page's own scan has its identifiers)
+const MAX_PDF_BYTES = 50 * 1024 * 1024;
+
+/** A response body as bytes, refusing one larger than `max` without reading all of it. */
+async function readCapped(res, max) {
+  const declared = Number(res.headers.get('content-length'));
+  if (declared > max) throw new Error('The PDF is too large to read its text');
+  const tooLarge = () => new Error('The PDF is too large to read its text');
+  if (!res.body?.getReader) {
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length > max) throw tooLarge();
+    return bytes;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) { await reader.cancel().catch(() => {}); throw tooLarge(); }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
+}
+
 /** The character for a numeric HTML entity, or the entity as written when it names none. */
 function codePoint(n, original) {
   return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : original;
@@ -861,13 +890,14 @@ async function handleMessage(message) {
 
     case 'extractPdfText': {
       try {
-        if (!message.url) return { error: 'No URL provided' };
-        // Timeout: 6s for download — if PDF is too large, skip text extraction
-        // The content script's binary scan already has DOI/ISBN from the first 32KB
-        const res = await fetch(message.url, { signal: AbortSignal.timeout(12000) });
+        // Only a web address (the tab's PDF); anything else is refused
+        const url = globalThis.IbidUtils.safeHttpUrl(message.url);
+        if (!url) return { error: 'Only PDFs from web addresses can be read' };
+        // 12 s and 50 MB at most: past that, the page's own scan (identifiers from the first
+        // 32 KB) is used
+        const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
         if (!res.ok) return { error: `Fetch failed: ${res.status}` };
-        const buffer = await res.arrayBuffer();
-        const bytes = new Uint8Array(buffer);
+        const bytes = await readCapped(res, MAX_PDF_BYTES);
         const text = engine.extractPdfText(bytes);
         return { text };
       } catch (e) {

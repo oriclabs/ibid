@@ -7,7 +7,10 @@ const $$ = (sel) => document.querySelectorAll(sel);
 let parsedEntries = [];
 let manualAuthors = []; // names a manual-entry lookup filled in, kept exactly if unchanged
 let manualResolved = null; // the last manual-entry lookup: its details without a field are saved too
-let selectedRefs = new Set(); // rows the user ticked, by entry reference
+// Rows the user ticked: reference → the entry as it was when ticked. A reference names a
+// position among same-ID entries, so after a change elsewhere it can point at another
+// entry; such a selection is dropped instead of moving to that entry.
+let selectedRefs = new Map();
 let activeChips = new Set();
 let activeTagFilters = new Set();
 let allCitations = []; // cache to avoid repeated storage reads
@@ -22,6 +25,10 @@ function setCitations(list) {
   IbidUtils.citationRefs(allCitations).forEach((ref, i) => {
     if (allCitations[i] && typeof allCitations[i] === 'object') refByItem.set(allCitations[i], ref);
   });
+  // A ticked entry that changed or went away is no longer selected
+  for (const [ref, entry] of [...selectedRefs]) {
+    if (IbidUtils.indexOfRef(allCitations, ref, entry) < 0) selectedRefs.delete(ref);
+  }
 }
 
 function refOf(item) {
@@ -191,7 +198,7 @@ function applyFiltersAndRender() {
 
   // Bulk actions only ever apply to rows the user can see
   const visible = new Set(filtered.map(refOf));
-  for (const ref of [...selectedRefs]) {
+  for (const ref of [...selectedRefs.keys()]) {
     if (!visible.has(ref)) selectedRefs.delete(ref);
   }
   updateBulkBar();
@@ -489,6 +496,7 @@ async function toggleStar(ref) {
     const i = IbidUtils.indexOfRef(list, ref, expected);
     if (i < 0) return null;
     list[i] = { ...list[i], _starred: !list[i]._starred };
+    if (selectedRefs.has(ref)) selectedRefs.set(ref, list[i]); // starring keeps it selected
     return list;
   });
 }
@@ -604,8 +612,9 @@ $('#citation-list').addEventListener('click', (e) => {
 $('#citation-list').addEventListener('change', (e) => {
   const cb = e.target instanceof Element ? e.target.closest('.cite-select') : null;
   if (!cb) return;
-  if (cb.checked) selectedRefs.add(cb.dataset.ref);
-  else selectedRefs.delete(cb.dataset.ref);
+  const entry = cb.checked ? itemByRef(cb.dataset.ref) : null;
+  if (entry) selectedRefs.set(cb.dataset.ref, entry);
+  else { selectedRefs.delete(cb.dataset.ref); cb.checked = false; }
   updateBulkBar();
 });
 
@@ -623,9 +632,9 @@ function updateBulkBar() {
   }
 }
 
-/** The selected entries as the user sees them, to find again in a freshly read library. */
+/** The selected entries as they were ticked, to find again in a freshly read library. */
 function selectedEntries() {
-  return [...selectedRefs].map((ref) => ({ ref, expected: itemByRef(ref) }));
+  return [...selectedRefs].map(([ref, expected]) => ({ ref, expected }));
 }
 
 /** Positions of those entries in a freshly read library (unchanged entries only). */
@@ -635,8 +644,14 @@ function indicesOf(list, entries) {
 
 async function bulkStar(starred) {
   const entries = selectedEntries();
+  if (!entries.length) return;
   await changeLibrary((list) => {
-    for (const i of indicesOf(list, entries)) list[i] = { ...list[i], _starred: starred };
+    for (const { ref, expected } of entries) {
+      const i = IbidUtils.indexOfRef(list, ref, expected);
+      if (i < 0) continue;
+      list[i] = { ...list[i], _starred: starred };
+      selectedRefs.set(ref, list[i]); // still selected, as starred now
+    }
     return list;
   });
 }
@@ -645,14 +660,17 @@ $('#bulk-star').addEventListener('click', () => bulkStar(true));
 $('#bulk-unstar').addEventListener('click', () => bulkStar(false));
 
 $('#bulk-delete').addEventListener('click', async () => {
-  const count = selectedRefs.size;
+  // What is deleted is fixed now, as the dialog opens: changes made elsewhere while it is
+  // open can't move the selection onto other entries
+  const entries = selectedEntries();
+  const count = entries.length;
+  if (!count) return;
   const ok = await ibidConfirm(
     `Delete ${count} citation${count > 1 ? 's' : ''}?`,
     'A copy of your library is kept first. You can put it back from Settings, under Automatic backups.',
     { confirmText: 'Delete', danger: true }
   );
   if (!ok) return;
-  const entries = selectedEntries();
   selectedRefs.clear();
   let skipped = 0;
   await changeLibrary((list) => {
@@ -957,7 +975,9 @@ $('#btn-delete-project')?.addEventListener('click', async () => {
   let updated;
   try {
     await IbidUtils.withLibraryLock(async () => {
-      await IbidUtils.takeSnapshot(`Before deleting the project "${proj.name}"`);
+      if (!(await IbidUtils.takeSnapshot(`Before deleting the project "${proj.name}"`))) {
+        throw new Error('a backup of your library could not be saved first');
+      }
       const fresh = await chrome.storage.local.get(['citations', 'projects']);
       const latest = Array.isArray(fresh.citations) ? fresh.citations : [];
       moved = latest.map((c) => {
@@ -1095,9 +1115,13 @@ dropZone.addEventListener('drop', async (e) => {
 /** Several files dropped or chosen together are previewed together, as one list. */
 async function previewFiles(fileList) {
   const files = Array.from(fileList || []);
+  let request = 0;
   for (let i = 0; i < files.length; i++) {
     const text = await files[i].text();
-    await parseAndPreview(text, detectFormatFromFilename(files[i].name), { append: i > 0 });
+    // Another parse, an edit or Cancel since the last file: stop adding to a preview that is gone
+    if (i > 0 && request !== importRequest) return;
+    request = await parseAndPreview(text, detectFormatFromFilename(files[i].name), { append: i > 0 });
+    if (!request) return;
   }
 }
 
@@ -1113,18 +1137,30 @@ $('#btn-parse').addEventListener('click', async () => {
   else clearImportPreview();
 });
 
-// A preview of pasted text stops being valid once the text changes: it must be parsed again
+// A preview of pasted text stops being valid once the text changes: it must be parsed again.
+// That includes a parse still running (say, resolving DOIs): its result is dropped.
 let previewFromText = false;
+let parsingText = false;
+// Each parse takes a number; editing, Cancel or another parse moves it on, and a parse that
+// finishes with an old number changes nothing (preview, entries, status or buttons)
+let importRequest = 0;
 $('#import-text').addEventListener('input', () => {
-  if (previewFromText) clearImportPreview();
+  if (previewFromText || parsingText) {
+    clearImportPreview();
+    $('#import-status').classList.add('hidden');
+  }
 });
 
 /** Hide the preview and forget its entries, so nothing stale can be imported. */
 function clearImportPreview() {
+  importRequest++;
   parsedEntries = [];
   previewFromText = false;
+  parsingText = false;
   $('#preview-list').innerHTML = '';
   $('#import-preview').classList.add('hidden');
+  const importBtn = $('#btn-import-selected');
+  if (importBtn) importBtn.disabled = false;
 }
 
 $('#btn-select-all').addEventListener('click', () => {
@@ -1152,66 +1188,82 @@ function detectFormatFromFilename(name) {
   return 'auto';
 }
 
+/**
+ * Parse text and show what it holds. Returns this parse's request number when it is still
+ * the latest one, or 0 when something replaced it meanwhile (then it changed nothing).
+ */
 async function parseAndPreview(text, format, { append = false, fromText = !append } = {}) {
-  showImportStatus('info', 'Parsing...');
   const earlier = append ? parsedEntries : [];
   // A new parse replaces the preview: until it finishes there is nothing to import
   if (!append) clearImportPreview();
+  const request = ++importRequest;
+  const current = () => request === importRequest;
+  parsingText = fromText;
+  showImportStatus('info', 'Parsing...');
   const importBtn = $('#btn-import-selected');
   if (importBtn) importBtn.disabled = true;
   try {
     const res = await chrome.runtime.sendMessage({ action: 'parseImport', text, format });
+    if (!current()) return 0;
     if (res?.error) {
       showImportStatus('error', res.error);
       if (earlier.length) renderPreviewList(parsedEntries); // keep what the earlier files gave
-      return;
+      return request;
     }
 
-    parsedEntries = res.entries || [];
+    // Results stay in this parse until it is known to be the latest
+    let entries = res.entries || [];
     const errCount = (res.errors || []).length;
-    if (parsedEntries.length === 0 && earlier.length) {
-      parsedEntries = earlier;
+    if (entries.length === 0 && earlier.length) {
       showImportStatus('error', `No entries found in one of the files.${errCount ? ` ${errCount} error(s).` : ''}`);
       renderPreviewList(parsedEntries);
-      return;
+      return request;
     }
-    if (parsedEntries.length === 0) {
+    if (entries.length === 0) {
       showImportStatus('error', `No entries found.${errCount ? ` ${errCount} error(s).` : ''}`);
-      return;
+      return request;
     }
 
     // If entries are DOI/ISBN placeholders, resolve them
-    if (res._doiList && parsedEntries.some(e => e._needsEnhance)) {
-      showImportStatus('info', `Resolving ${parsedEntries.length} identifier(s)...`);
+    if (res._doiList && entries.some(e => e._needsEnhance)) {
+      showImportStatus('info', `Resolving ${entries.length} identifier(s)...`);
       const resolved = [];
-      for (let i = 0; i < parsedEntries.length; i++) {
-        const identifier = parsedEntries[i].DOI || parsedEntries[i].ISBN;
+      for (let i = 0; i < entries.length; i++) {
+        const identifier = entries[i].DOI || entries[i].ISBN;
         try {
           const r = await chrome.runtime.sendMessage({ action: 'resolve', identifier });
           if (r?.resolved) {
-            resolved.push({ id: identifier, ...r.resolved, DOI: parsedEntries[i].DOI, ISBN: parsedEntries[i].ISBN });
+            resolved.push({ id: identifier, ...r.resolved, DOI: entries[i].DOI, ISBN: entries[i].ISBN });
           } else {
-            resolved.push(parsedEntries[i]); // keep placeholder
+            resolved.push(entries[i]); // keep placeholder
           }
         } catch {
-          resolved.push(parsedEntries[i]);
+          resolved.push(entries[i]);
         }
+        if (!current()) return 0;
         // Rate limit
-        if (i < parsedEntries.length - 1) {
+        if (i < entries.length - 1) {
           await new Promise(r => setTimeout(r, 500));
+          if (!current()) return 0;
         }
       }
-      parsedEntries = resolved;
+      entries = resolved;
     }
-    parsedEntries = [...earlier, ...parsedEntries];
+    parsedEntries = [...earlier, ...entries];
 
     showImportStatus('success', `Parsed ${parsedEntries.length} entr${parsedEntries.length === 1 ? 'y' : 'ies'}${errCount ? `, ${errCount} error(s)` : ''}`);
     previewFromText = fromText;
     renderPreviewList(parsedEntries);
+    return request;
   } catch (err) {
+    if (!current()) return 0;
     showImportStatus('error', `Parse failed: ${err.message}`);
+    return request;
   } finally {
-    if (importBtn) importBtn.disabled = false;
+    if (current()) {
+      parsingText = false;
+      if (importBtn) importBtn.disabled = false;
+    }
   }
 }
 
@@ -1288,15 +1340,14 @@ function manualEntryProject() {
   return viewing && viewing !== 'all' && viewing !== '__new__' ? viewing : 'default';
 }
 
+// Skipped without asking, so only certain matches count (see IbidUtils.findDuplicate)
 function findDuplicate(newItem, existing) {
-  return IbidUtils.findDuplicate(newItem, existing, { matchUrl: false });
+  return IbidUtils.findDuplicate(newItem, existing, { matchUrl: false, strict: true });
 }
 
 function resetImportForm() {
-  parsedEntries = [];
-  $('#import-preview').classList.add('hidden');
+  clearImportPreview(); // also drops a parse still running
   $('#import-text').value = '';
-  $('#preview-list').innerHTML = '';
 }
 
 function showImportStatus(type, message) {
@@ -1691,8 +1742,10 @@ $('#dupe-modal')?.addEventListener('click', (e) => {
   if (e.target === $('#dupe-modal')) $('#dupe-modal').classList.add('hidden');
 });
 
+// Titles compare as IbidUtils does elsewhere: accents folded, any script, and short CJK
+// titles count (they pack more into each character)
 function normalizeForDupe(s) {
-  return String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  return IbidUtils.normalizeTitle(s);
 }
 
 /** Why two entries look like the same work, or null. */
@@ -1708,7 +1761,10 @@ function dupeReason(a, b) {
   if (a.title && b.title) {
     const na = normalizeForDupe(a.title), nb = normalizeForDupe(b.title);
     const books = [a, b].map((x) => normalizeForDupe(x['container-title']));
-    if (na.length > 15 && na === nb && !(books[0] && books[1] && books[0] !== books[1])) return 'Same title';
+    // Stricter than at save time for Latin titles (a short one such as "Introduction" is
+    // common to many works); a non-Latin title of 4+ characters counts, as elsewhere
+    const distinctive = na.length > 15 || (IbidUtils.titleIsDistinctive(na) && /[^\x00-\x7f]/.test(na));
+    if (distinctive && na === nb && !(books[0] && books[1] && books[0] !== books[1])) return 'Same title';
   }
   return null;
 }
@@ -1718,8 +1774,11 @@ function scanDuplicates() {
   const list = allCitations;
 
   // Group matching entries by position, joining groups that share an entry
+  // A group never holds two different DOIs: an entry without one that looks like two DOI'd
+  // works joins only the first, instead of tying them into one group to merge
   const parent = list.map((_, i) => i);
   const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const groupDoi = list.map((c) => (c && c.DOI ? String(c.DOI).toLowerCase() : ''));
   const reasons = new Map();
   for (let i = 0; i < list.length; i++) {
     if (!list[i] || typeof list[i] !== 'object') continue;
@@ -1728,8 +1787,11 @@ function scanDuplicates() {
       const reason = dupeReason(list[i], list[j]);
       if (!reason) continue;
       const ri = find(i), rj = find(j);
-      if (ri !== rj) parent[rj] = ri;
-      if (!reasons.has(find(i))) reasons.set(find(i), reason);
+      if (ri === rj) continue;
+      if (groupDoi[ri] && groupDoi[rj] && groupDoi[ri] !== groupDoi[rj]) continue;
+      parent[rj] = ri;
+      groupDoi[ri] = groupDoi[ri] || groupDoi[rj];
+      if (!reasons.has(ri)) reasons.set(ri, reasons.get(rj) || reason);
     }
   }
   const byRoot = new Map();
@@ -1776,6 +1838,7 @@ function scanDuplicates() {
               <div class="min-w-0 flex-1">
                 <p class="text-xs font-medium truncate">${esc(item.title || 'Untitled')}</p>
                 <p class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">${esc(authors)}${year ? ` (${esc(year)})` : ''}</p>
+                <p class="text-[11px] text-zinc-500 dark:text-zinc-400 break-all">${item.DOI ? `DOI ${esc(item.DOI)}` : 'No DOI'}</p>
                 <p class="text-[11px] text-zinc-500 dark:text-zinc-400">${fields}/6 fields filled${isKept ? ' — kept when merging' : ''}</p>
               </div>
               <button class="btn-delete-dupe text-[11px] px-1.5 py-0.5 rounded border border-red-200 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30" data-group="${gi}" data-item="${ii}">Remove</button>
@@ -1793,10 +1856,15 @@ function scanDuplicates() {
       if (!ok) return;
       // The library is read again: it may have changed while the dialog was open
       selectedRefs.clear();
+      let conflict = false;
       await changeLibrary((list) => {
         const indices = group.refs.map((ref, k) => IbidUtils.indexOfRef(list, ref, group.items[k])).filter((i) => i >= 0);
+        // Checked on the whole group as saved now: two DOIs are two works, never merged
+        const dois = new Set(indices.map((i) => list[i]?.DOI).filter(Boolean).map((d) => String(d).toLowerCase()));
+        if (dois.size > 1) { conflict = true; return null; }
         return indices.length < 2 ? null : IbidUtils.mergeDuplicates(list, indices).citations;
       }, { snapshotReason: `Before merging ${group.items.length} duplicates` });
+      if (conflict) await ibidAlert('These entries have different DOIs, so they are different works and were not merged.', 'error');
       scanDuplicates();
     });
   }

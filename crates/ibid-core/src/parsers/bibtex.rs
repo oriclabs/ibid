@@ -408,7 +408,7 @@ fn parse_bibtex_name(raw: &str) -> Name {
     }
 }
 
-/// Split on the word "and" (surrounded by whitespace) outside braces
+/// Split on the word "and" (any case, surrounded by whitespace) outside braces
 fn split_top_level_and(input: &str) -> Vec<&str> {
     let bytes = input.as_bytes();
     let mut out = Vec::new();
@@ -423,7 +423,7 @@ fn split_top_level_and(input: &str) -> Vec<&str> {
                 // whitespace, "and", whitespace: all ASCII, so these offsets are char boundaries
                 let rest = &bytes[i + 1..];
                 if rest.len() >= 4
-                    && &rest[..3] == b"and"
+                    && rest[..3].eq_ignore_ascii_case(b"and")
                     && rest[3].is_ascii_whitespace()
                 {
                     out.push(&input[start..i]);

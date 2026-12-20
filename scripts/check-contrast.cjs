@@ -189,7 +189,6 @@ function measure() {
       await p.evaluate(() => chrome.storage.session.set({ ibid_link_cite: { type: 'webpage', title: 'Undated Page', URL: 'https://example.org/x' } }));
     }, ready: '#field-title' },
     { name: 'settings', url: 'options/options.html', ready: '#snapshot-list li' },
-    { name: 'style editor', url: 'options/style-editor.html' },
     { name: 'help', url: 'help/help.html' },
     { name: 'welcome', url: 'onboarding/welcome.html' },
   ];

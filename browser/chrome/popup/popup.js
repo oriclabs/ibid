@@ -131,15 +131,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#btn-update-existing')?.addEventListener('click', () => {
     if (existingMatch) addToProject({ update: true });
   });
-  // A different identifier can mean a different saved entry (or none): match again
-  $('#field-doi')?.addEventListener('change', () => {
-    const id = IbidUtils.classifyIdentifier($('#field-doi').value);
-    checkIfInLibrary({
-      ...currentMetadata,
-      DOI: id.kind === 'doi' ? id.value : undefined,
-      ISBN: id.kind === 'isbn' ? id.value : undefined,
-    });
-  });
+  // A different identifier, address, title or type can mean a different saved entry (or
+  // none): match the form as it is now
+  for (const sel of ['#field-doi', '#field-title', '#source-type']) {
+    $(sel)?.addEventListener('change', () => checkIfInLibrary(formMatchItem()));
+  }
   // Tags toggle — icon button toggles input row + highlight
   const TAG_OFF = 'px-1.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-saffron-500 hover:border-saffron-300 transition-colors';
   const TAG_ON = 'px-1.5 py-1.5 rounded border border-saffron-300 dark:border-saffron-700 bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 transition-colors';
@@ -376,7 +372,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       try {
         await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['shared/identifiers.js', 'content/extractor.js'] });
         if (tab.url?.toLowerCase().match(/\.pdf(\?|#|$)/) || tab.url?.match(/\/pdf\/[\d.]/) || tab.url?.includes('application/pdf')) {
-          await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['shared/identifiers.js', 'content/pdfParser.js', 'content/pdf-extractor.js'] });
+          await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['shared/identifiers.js', 'content/pdf-extractor.js'] });
         }
         injected = true;
       } catch {}
@@ -1308,6 +1304,18 @@ async function addToProject({ update = false } = {}) {
       return;
     }
     const saved = citations[idx];
+    // The form must still be the work that was matched: an edited address, title, type or
+    // identifier can make it another saved work (or none). Then nothing is replaced until
+    // the user has seen what it matches now.
+    const nowIdx = IbidUtils.findSavedMatch(item, citations, { loose: true });
+    if (nowIdx !== idx) {
+      await checkIfInLibrary(item);
+      const other = citations[nowIdx];
+      showEnhanceResult('error', other
+        ? `These details now match a different saved citation, "${String(other.title || 'Untitled').slice(0, 80)}", so nothing was updated. Check it, then press Update again if that is the one to change.`
+        : `These details no longer match the saved citation "${String(saved.title || 'Untitled').slice(0, 80)}", so nothing was updated. Use Add to save them as a new citation.`);
+      return;
+    }
     const merged = IbidUtils.mergeIntoExisting(saved, item, { projectId });
     const changes = IbidUtils.describeChanges(saved, merged);
     if (changes.length === 0) {
@@ -1343,7 +1351,7 @@ async function addToProject({ update = false } = {}) {
     flashButton('#btn-add-project', 'Updated!', true);
     cacheCurrentFields();
     // Match the updated entry, so a second Update acts on its new version
-    checkIfInLibrary({ ...currentMetadata, DOI: item.DOI, ISBN: item.ISBN, type: item.type });
+    checkIfInLibrary(item);
     return;
   }
 
@@ -1599,8 +1607,8 @@ function updateFieldRelevance() {
     const input = el.querySelector('input, select');
 
     if (allRequired.has(field)) {
-      // Required — show dot, full opacity
-      if (dot) dot.classList.remove('hidden');
+      // Required — show dot, full opacity (not for the date once "n.d." is chosen)
+      if (dot) dot.classList.toggle('hidden', field === 'issued' && noDateActive);
       if (label) label.classList.remove('text-zinc-300','dark:text-zinc-600');
       if (label) label.classList.add('text-zinc-500', 'dark:text-zinc-400');
       el.classList.remove('opacity-50', 'field-optional');
@@ -2211,7 +2219,7 @@ async function rescanPage() {
       if (isPdf) {
         await chrome.scripting.executeScript({
           target: { tabId: tab.id },
-          files: ['content/pdfParser.js', 'content/pdf-extractor.js'],
+          files: ['content/pdf-extractor.js'],
         });
       }
     } catch (e) { /* may already be injected or restricted page */ }
@@ -2262,6 +2270,13 @@ async function rescanPage() {
 
 // Cache current field values for this tab (survives popup close/reopen)
 // Check if current page's citation already exists in library
+/** The work in the form, as matching sees it: typed identifier or address, title and type. */
+function formMatchItem() {
+  const item = buildCslItem();
+  item._sourceUrl = IbidUtils.safeHttpUrl(currentMetadata?.URL) || '';
+  return item;
+}
+
 async function checkIfInLibrary(meta) {
   existingMatch = null;
   const badge = $('#in-library-badge');
@@ -2271,7 +2286,10 @@ async function checkIfInLibrary(meta) {
 
   try {
     const { citations = [] } = await chrome.storage.local.get(['citations']);
-    const pageItem = { DOI: meta?.DOI, ISBN: meta?.ISBN, URL: meta?.URL, _sourceUrl: meta?.URL, type: meta?.type };
+    const pageItem = {
+      DOI: meta?.DOI, ISBN: meta?.ISBN, URL: meta?.URL, _sourceUrl: meta?._sourceUrl || meta?.URL,
+      type: meta?.type, title: meta?.title,
+    };
     const matchIdx = IbidUtils.findSavedMatch(pageItem, citations, { loose: true });
     const match = citations[matchIdx];
 

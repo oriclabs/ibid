@@ -671,6 +671,30 @@ describe('Dates', () => {
 
 // Review fixes (December 2026): matching, references, dates and backups
 describe('Different works are never treated as one', () => {
+  it('an import skips a title match only when neither record has a DOI', () => {
+    const title = 'A long shared title about coastal sediment transport';
+    const noDoi = { type: 'article-journal', title };
+    const withDoi = { type: 'article-journal', title, DOI: '10.1/one' };
+    assertEqual(u.findDuplicate(withDoi, [noDoi], { strict: true }), null);
+    assertEqual(u.findDuplicate(noDoi, [withDoi], { strict: true }), null);
+    assertEqual(u.findDuplicate(noDoi, [{ ...noDoi }], { strict: true })?.title, title);
+    // Asking the user (the popup) still mentions the possible duplicate
+    assertEqual(u.findDuplicate(noDoi, [withDoi])?.DOI, '10.1/one');
+  });
+  it('the address typed in the form is matched before the page it was opened from', () => {
+    const a = { id: 'a', type: 'webpage', title: 'Page A', URL: 'https://example.org/a' };
+    const b = { id: 'b', type: 'webpage', title: 'Page B', URL: 'https://example.org/b' };
+    const form = { type: 'webpage', title: 'Page B', URL: 'https://example.org/b', _sourceUrl: 'https://example.org/a' };
+    assertEqual(u.findSavedMatch(form, [a, b], { loose: true }), 1);
+    assertEqual(u.findSavedMatch(form, [a, b]), 1);
+  });
+  it('a chapter is not matched by its book\'s shared address alone', () => {
+    const ch1 = { id: 'c1', type: 'chapter', title: 'Chapter one: beginnings', URL: 'https://press.example/book', ISBN: '9780306406157' };
+    const ch2 = { type: 'chapter', title: 'Chapter two: endings', URL: 'https://press.example/book', ISBN: '9780306406157' };
+    assertEqual(u.findSavedMatch(ch2, [ch1], { loose: true }), -1);
+    assertEqual(u.findSavedMatch({ ...ch2, title: ch1.title }, [ch1], { loose: true }), 0);
+    assertEqual(u.findSavedMatch({ ...ch2, title: undefined }, [ch1], { loose: true }), -1);
+  });
   const chA = { id: 'a', type: 'chapter', title: 'Methods in field ecology today', ISBN: '9780306406157', DOI: '10.1/ch1', 'container-title': 'Field Ecology' };
   it('another chapter of the same book is not the saved chapter', () => {
     const chB = { type: 'chapter', title: 'A different chapter title here', ISBN: '9780306406157', DOI: '10.1/ch2' };
@@ -695,6 +719,15 @@ describe('Different works are never treated as one', () => {
 });
 
 describe('A reference only acts on the entry the user picked', () => {
+  it('an unchanged entry is found whatever order storage gives its fields in', () => {
+    const asBuilt = { id: 'a', type: 'book', title: 'T', _starred: true, issued: { 'date-parts': [[2020]] } };
+    const asStored = { _starred: true, id: 'a', issued: { 'date-parts': [[2020]] }, title: 'T', type: 'book' };
+    assertEqual(u.indexOfRef([asStored], '0:a', asBuilt), 0);
+    assertEqual(u.indexOfRef([asStored], '0:a', { ...asBuilt, title: 'Other' }), -1);
+    assertEqual(u.indexOfRef([asStored], '0:a', { ...asBuilt, _starred: false }), -1);
+    assertEqual(u.sameEntry({ a: 1, b: undefined }, { a: 1 }), true);
+    assertEqual(u.describeChanges({ author: [{ given: 'A', family: 'B' }] }, { author: [{ family: 'B', given: 'A' }] }).length, 0);
+  });
   it('returns -1 when the entry changed or another took its place', () => {
     const a = { id: 'same', title: 'A' };
     const b = { id: 'same', title: 'B' };

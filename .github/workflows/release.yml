@@ -205,7 +205,7 @@ jobs:
           CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
           REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
         run: |
-          if [ -z "$EXTENSION_ID" ] || [ -z "$PUBLISHER_ID" ] || [ -z "$REFRESH_TOKEN" ]; then
+          if [ -z "$EXTENSION_ID" ] || [ -z "$PUBLISHER_ID" ] || [ -z "$CLIENT_ID" ] || [ -z "$CLIENT_SECRET" ] || [ -z "$REFRESH_TOKEN" ]; then
             echo "::error::Chrome Web Store credentials are not set (see the top of release.yml)."; exit 1
           fi
           npx --yes chrome-webstore-upload-cli@4 --source "release/$PRODUCT-${{ needs.plan.outputs.version }}-chrome.zip"

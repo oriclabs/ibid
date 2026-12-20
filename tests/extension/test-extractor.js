@@ -323,6 +323,10 @@ describe('PDF metadata (pdf-extractor.js)', () => {
     const m = await extractPdf(pdfBytes({ content: '(See also https://doi.org/10.9999/cited.work.1999)', xmp: standard }));
     assertEqual(m.DOI, '10.1234/own.paper.2024');
   });
+  itAsync('an XMP entity outside Unicode is kept as written instead of stopping the read', async () => {
+    const m = await extractPdf(pdfBytes({ xmp: xmpPacket('<dc:title>Odd &#x110000; Title &#0; Here &#233;</dc:title>') }));
+    assertEqual(m.title, 'Odd &#x110000; Title &#0; Here \u00e9');
+  });
   itAsync('without an XMP DOI, the DOI in the file is still used', async () => {
     const m = await extractPdf(pdfBytes({ content: '(doi 10.9999/only.one.here)' }));
     assertEqual(m.DOI, '10.9999/only.one.here');

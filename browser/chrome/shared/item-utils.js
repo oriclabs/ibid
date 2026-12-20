@@ -334,7 +334,13 @@
     return Boolean(ca && cb && ca !== cb);
   }
 
-  function findDuplicate(newItem, existing, { matchUrl = true } = {}) {
+  /**
+   * A saved entry that is the same work as `newItem`, or null.
+   * @param {boolean} options.strict - for duplicates skipped without asking (imports): a title
+   *   match only counts when neither entry has a DOI. A record without a DOI can't be known
+   *   to be the one with a DOI, and it would otherwise stand in for several DOI'd works.
+   */
+  function findDuplicate(newItem, existing, { matchUrl = true, strict = false } = {}) {
     const isbn = normalizedIsbn(newItem);
     const title = normalizeTitle(newItem.title);
     // Chapters carry their book's ISBN, so an ISBN alone doesn't make a chapter a duplicate
@@ -345,6 +351,7 @@
       if (isbnCounts && ex.type !== 'chapter' && isbn === normalizedIsbn(ex)) return ex;
       if (matchUrl && newItem.URL && ex.URL && newItem.URL === ex.URL
           && !/^https?:\/\/(www\.)?(google|bing|yahoo)\./.test(newItem.URL)) return ex;
+      if (strict && (newItem.DOI || ex.DOI)) continue;
       if (titleIsDistinctive(title) && title === normalizeTitle(ex.title) && !differentBooks(newItem, ex)) return ex;
     }
     return null;
@@ -472,7 +479,22 @@
   function indexOfRef(citations, ref, expected) {
     const i = indexOfRefPosition(citations, ref);
     if (i < 0 || expected === undefined) return i;
-    return JSON.stringify(citations[i]) === JSON.stringify(expected) ? i : -1;
+    return sameEntry(citations[i], expected) ? i : -1;
+  }
+
+  /** JSON with object keys in one order: browsers' storage may hand keys back sorted. */
+  function canonicalJson(value) {
+    if (Array.isArray(value)) return `[${value.map((v) => (v === undefined ? 'null' : canonicalJson(v))).join(',')}]`;
+    if (value && typeof value === 'object') {
+      return `{${Object.keys(value).filter((k) => value[k] !== undefined).sort()
+        .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+    }
+    return JSON.stringify(value) ?? 'null';
+  }
+
+  /** The same entry, field for field, whatever order its fields are in. */
+  function sameEntry(a, b) {
+    return canonicalJson(a) === canonicalJson(b);
   }
 
   function indexOfRefPosition(citations, ref) {
@@ -502,6 +524,9 @@
    * has neither, since a page can mention a different work than the one saved for it.
    * With loose set (for the "already in library" badge), an address also counts when the
    * saved entry's identifiers don't conflict with the form's.
+   * The work's own address (URL, as typed in the form) is tried before the page it came from.
+   * Chapters of one book share its address, so for a chapter the address only counts with
+   * the same title.
    */
   function findSavedMatch(item, citations, { loose = false } = {}) {
     const list = citations || [];
@@ -517,14 +542,20 @@
       if (i >= 0) return i;
     }
     if ((doi || isbn) && !loose) return -1;
-    const urls = [item?._sourceUrl, item?.URL].filter((u) => safeHttpUrl(u));
-    if (!urls.length) return -1;
-    return list.findIndex((c) => {
-      if (!c || !(urls.includes(c.URL) || urls.includes(c._sourceUrl))) return false;
+    const urls = [...new Set([item?.URL, item?._sourceUrl].filter((u) => safeHttpUrl(u)))];
+    const title = normalizeTitle(item?.title);
+    const fits = (c) => {
+      if (!c) return false;
       if (doi && c.DOI && String(c.DOI).toLowerCase() !== doi) return false;
       if (isbn && normalizedIsbn(c) && normalizedIsbn(c) !== isbn) return false;
+      if ((item?.type === 'chapter' || c.type === 'chapter') && !(title && title === normalizeTitle(c.title))) return false;
       return true;
-    });
+    };
+    for (const url of urls) {
+      const i = list.findIndex((c) => fits(c) && (c.URL === url || c._sourceUrl === url));
+      if (i >= 0) return i;
+    }
+    return -1;
   }
 
   const FIELD_LABELS = {
@@ -535,7 +566,7 @@
 
   /** Labels of the citation details that differ between two versions of an entry. */
   function describeChanges(before, after) {
-    const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    const same = (a, b) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
     return Object.keys(FIELD_LABELS)
       .filter((key) => !same(before?.[key], after?.[key]))
       .map((key) => FIELD_LABELS[key]);
@@ -1154,6 +1185,7 @@ ${fragment}
     toDisplayItem,
     visitUrl,
     normalizeTitle,
+    titleIsDistinctive,
     validDateParts,
     findDuplicate,
     pickExtras,
@@ -1162,6 +1194,7 @@ ${fragment}
     removeFirstById,
     citationRefs,
     indexOfRef,
+    sameEntry,
     removeIndices,
     findSavedMatch,
     describeChanges,

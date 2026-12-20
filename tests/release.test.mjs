@@ -129,8 +129,34 @@ test("Edge: a refused status check (401) stops at once", async () => {
 
 // scripts/release-plan.sh decides what Publish does. It runs here with a stand-in for gh that
 // answers like the real one: success, "release not found", or another error.
-const bash = spawnSync("bash", ["-c", "echo ok"], { encoding: "utf8" });
-const haveBash = bash.status === 0 && bash.stdout.trim() === "ok";
+// On Windows, "bash" can be WSL's, which neither sees this process's environment nor its
+// temp folder; Git's own bash (next to git.exe) is tried first there. A bash is used only if
+// an environment variable and a temp file both reach it.
+function findBash() {
+  const candidates = [];
+  if (process.platform === "win32") {
+    const exec = spawnSync("git", ["--exec-path"], { encoding: "utf8" });
+    if (exec.status === 0) {
+      const gitRoot = join(exec.stdout.trim(), "..", "..", "..");
+      candidates.push(join(gitRoot, "bin", "bash.exe"), join(gitRoot, "usr", "bin", "bash.exe"));
+    }
+  }
+  candidates.push("bash");
+  const probeDir = mkdtempSync(join(tmpdir(), "ibid-bash-"));
+  const probeFile = join(probeDir, "probe");
+  writeFileSync(probeFile, "here");
+  for (const candidate of candidates) {
+    if (candidate !== "bash" && !existsSync(candidate)) continue;
+    const r = spawnSync(candidate, ["-c", 'printf "%s:" "$IBID_PROBE"; cat "$IBID_PROBE_FILE"'], {
+      encoding: "utf8",
+      env: { ...process.env, IBID_PROBE: "ok", IBID_PROBE_FILE: probeFile },
+    });
+    if (r.status === 0 && r.stdout === "ok:here") return candidate;
+  }
+  return null;
+}
+const bashPath = findBash();
+const haveBash = Boolean(bashPath);
 
 function plan({ event = "push", ref = "refs/heads/main", gh = "missing", inputs = {}, have = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ibid-plan-"));
@@ -144,7 +170,7 @@ function plan({ event = "push", ref = "refs/heads/main", gh = "missing", inputs 
   const out = join(dir, "out"), summary = join(dir, "summary");
   writeFileSync(out, ""); writeFileSync(summary, "");
   const yes = (v) => (v ? "true" : "false");
-  const res = spawnSync("bash", ["scripts/release-plan.sh"], {
+  const res = spawnSync(bashPath, ["scripts/release-plan.sh"], {
     encoding: "utf8",
     env: {
       ...process.env,

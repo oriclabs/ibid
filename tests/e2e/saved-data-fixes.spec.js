@@ -303,12 +303,19 @@ test.describe('Saved citations are never silently changed', () => {
     expect(await citations(page)).toEqual(current);
 
     // A good one replaces the library and restores its settings, after keeping a copy
-    await restoreFile({ citations: [{ id: 'old', type: 'book', title: 'From Backup' }], floatButtonEnabled: true, librarySnapshots: 'ignored' });
+    await restoreFile({
+      citations: [{ id: 'old', type: 'book', title: 'From Backup' }], floatButtonEnabled: true, librarySnapshots: 'ignored',
+      csl_cache_nature: '<style/>', 'csl_cache_../x': '<style/>', somethingElse: 'not Ibid\'s',
+    });
     await page.locator('#ibid-dlg-confirm').click();
     await page.locator('#ibid-dlg-ok').click();
     const after = await stored(page);
     expect(after.citations.map((c) => c.id)).toEqual(['old']);
     expect(after.floatButtonEnabled).toBe(true);
+    // Only Ibid's own keys are restored
+    expect(after.csl_cache_nature).toBe('<style/>');
+    expect(after['csl_cache_../x']).toBeUndefined();
+    expect(after.somethingElse).toBeUndefined();
     expect(after.librarySnapshots[0].reason).toBe('Before restoring a backup file');
     expect(after.librarySnapshots[0].citations).toEqual(current);
     await expect(page.locator('#snapshot-list')).toContainText('Before restoring a backup file');

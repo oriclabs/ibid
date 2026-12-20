@@ -14,9 +14,6 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.storage.local.set({ defaultLocale: $('#opt-locale').value });
   });
 
-  $('#opt-float').addEventListener('change', () => {
-    chrome.storage.local.set({ floatButtonEnabled: $('#opt-float').checked });
-  });
 
   $('#opt-autolookup').addEventListener('change', () => {
     chrome.storage.local.set({ autoLookup: $('#opt-autolookup').checked });
@@ -99,9 +96,15 @@ document.addEventListener('DOMContentLoaded', () => {
         ['projects', 'project', 'projects'],
         ['tags', 'tag', 'tags'],
       ].filter(([key]) => key in data);
+      // Projects the library will still use but the file leaves out are kept, so no citation
+      // is left filed under a project that no longer exists
+      const keptProjects = projectsStillUsed(data, current);
       if (sections.length) {
         const lines = sections.map(([key, one, many]) =>
           `your ${plural(count(current[key]), one, many)} will be replaced by the ${count(data[key])} in this file`);
+        if (keptProjects.length) {
+          lines.push(`${plural(keptProjects.length, 'project', 'projects')} not in the file (${keptProjects.map((p) => `"${p.name}"`).join(', ')}) ${keptProjects.length === 1 ? 'is' : 'are'} kept, since citations are filed in ${keptProjects.length === 1 ? 'it' : 'them'}`);
+        }
         const ok = await ibidConfirm(
           'Replace your library?',
           `From this backup, ${lines.join('; ')}. A copy of your current library is kept under Automatic backups.`,
@@ -110,16 +113,17 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!ok) return;
       }
 
-      // Everything in the file is restored (settings included), except what belongs to this
-      // device: automatic backups, the scholarly-access choice and a kept damaged copy.
-      // Cached styles are only restored under a valid style name, so a file can't plant one
-      // under a name the extension would fetch from somewhere else.
-      const restore = { ...data };
-      delete restore.librarySnapshots;
-      delete restore.scholarlyAccessOptIn;
-      delete restore.libraryDamagedCopy;
-      for (const key of Object.keys(restore)) {
-        if (key.startsWith('csl_cache_') && !(/^csl_cache_[a-z0-9._-]+$/i.test(key) && typeof restore[key] === 'string')) delete restore[key];
+      // Only what Ibid itself stores is restored: the library, its settings, and downloaded
+      // styles under a valid style name. Automatic backups, the scholarly-access choice and a
+      // kept damaged copy belong to this device, and any other key in the file is ignored.
+      // (floatButton* are from 0.1.0's unused floating button; kept so old backups round-trip)
+      const SETTINGS_KEYS = ['autoLookup', 'autoAddToProject', 'floatButtonEnabled', 'floatButtonPosition',
+        'spCopyFormat', 'spDefaultSort', 'spTheme', 'lastProject'];
+      const allowed = new Set([...IbidUtils.BACKUP_KEYS, ...SETTINGS_KEYS]);
+      const restore = {};
+      for (const [key, value] of Object.entries(data)) {
+        if (allowed.has(key)) restore[key] = value;
+        else if (/^csl_cache_[a-z0-9._-]+$/i.test(key) && typeof value === 'string') restore[key] = value;
       }
       if ('defaultStyle' in restore && !(typeof restore.defaultStyle === 'string' && /^[a-z0-9._-]+$/i.test(restore.defaultStyle))) delete restore.defaultStyle;
       try {
@@ -127,6 +131,10 @@ document.addEventListener('DOMContentLoaded', () => {
           if (sections.length && !(await IbidUtils.takeSnapshot('Before restoring a backup file'))) {
             throw new Error('a backup of your current library could not be saved first');
           }
+          // Read again under the lock: the library may have changed while the dialog was open
+          const latest = await chrome.storage.local.get(['citations', 'projects']);
+          const keep = projectsStillUsed(data, latest);
+          if (keep.length) restore.projects = [...(Array.isArray(restore.projects) ? restore.projects : []), ...keep];
           await chrome.storage.local.set(restore);
         });
       } catch (err) {
@@ -272,11 +280,28 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 });
 
+/**
+ * Current projects that citations will still be filed in after restoring `data`, but that
+ * `data` itself doesn't list. Only matters when the file replaces the projects.
+ */
+function projectsStillUsed(data, current) {
+  if (!('projects' in data)) return [];
+  const citations = 'citations' in data ? data.citations : current.citations;
+  const restored = new Set((Array.isArray(data.projects) ? data.projects : []).map((p) => p?.id));
+  const used = new Set();
+  for (const c of Array.isArray(citations) ? citations : []) {
+    if (!c || typeof c !== 'object') continue;
+    for (const id of [...(Array.isArray(c._projectIds) ? c._projectIds : []), c._project]) {
+      if (id && id !== 'default' && !restored.has(id)) used.add(id);
+    }
+  }
+  return (Array.isArray(current.projects) ? current.projects : []).filter((p) => p && used.has(p.id));
+}
+
 async function loadSettings() {
   const settings = await chrome.storage.local.get([
     'defaultStyle',
     'defaultLocale',
-    'floatButtonEnabled',
     'autoAddToProject',
     'autoLookup',
     'theme',
@@ -286,7 +311,6 @@ async function loadSettings() {
   // Every style is listed; an ID saved by an older version selects its current style
   await CitationFormatter.populateStyleSelect($('#opt-style'), settings.defaultStyle || 'apa');
   if (settings.defaultLocale) $('#opt-locale').value = settings.defaultLocale;
-  $('#opt-float').checked = settings.floatButtonEnabled ?? false;
   $('#opt-autoadd').checked = settings.autoAddToProject ?? false;
   $('#opt-autolookup').checked = settings.autoLookup !== false; // on unless turned off
   $('#opt-theme').value = settings.theme || settings.spTheme || 'system';

@@ -168,12 +168,17 @@ if (!window.__ibidPdfExtractorLoaded) {
     }
 
     /** Text of an XML fragment: tags removed, entities decoded, spaces collapsed. */
+    /** The character for a numeric entity, or the entity as written when it names none. */
+    function codePoint(n, original) {
+      return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : original;
+    }
+
     function xmlText(s) {
       return String(s || '')
         .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
         .replace(/<[^>]*>/g, ' ')
-        .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-        .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+        .replace(/&#x([0-9a-f]+);/gi, (m, h) => codePoint(parseInt(h, 16), m))
+        .replace(/&#(\d+);/g, (m, d) => codePoint(parseInt(d, 10), m))
         .replace(/&(lt|gt|quot|apos|amp);/g, (_, e) => ({ lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' })[e])
         .replace(/\s+/g, ' ')
         .trim();
@@ -364,8 +369,9 @@ if (!window.__ibidPdfExtractorLoaded) {
         const contentType = res.headers.get('content-type') || '';
         // If we got HTML back instead of PDF (pdf.js viewer), skip binary parsing
         if (contentType.includes('text/html')) throw new Error('Got HTML, not PDF binary');
-        const buffer = await res.arrayBuffer();
-        const bytes = new Uint8Array(buffer);
+        // A very large PDF isn't read whole: what the header text gave is kept
+        if (Number(res.headers.get('content-length')) > 50 * 1024 * 1024) throw new Error('PDF too large to scan');
+        const bytes = new Uint8Array(await res.arrayBuffer());
         const info = parsePdfInfo(bytes);
 
           if (info.Title && !meta.title) meta.title = info.Title;
