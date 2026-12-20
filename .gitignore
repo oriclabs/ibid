@@ -22,9 +22,11 @@ browser/chrome/styles/ibid.css
 package-lock.json
 !website/package-lock.json
 
-# Internal docs
+# Internal docs and code reviews (kept locally, never committed)
 requirements.txt
 reviews/
+review/
+.review/
 *.bat
 
 # Test run output
