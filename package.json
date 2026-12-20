@@ -18,8 +18,10 @@
     "site:dev": "npm --prefix website run dev",
     "site:build": "npm --prefix website run build",
     "site:check": "npm --prefix website run check",
-    "test": "npm run test:rust && npm run test:js && npm run test:styles",
-    "test:all": "npm run test:rust && npm run test:js && npm run test:styles && npm run test:urls"
+    "test": "npm run test:rust && npm run test:js && npm run test:styles && npm run test:release",
+    "test:all": "npm run test:rust && npm run test:js && npm run test:styles && npm run test:urls",
+    "test:release": "node --test tests/release.test.mjs",
+    "package": "npm run wasm:build && npm run css:build && node scripts/build-store-packages.js"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.2",

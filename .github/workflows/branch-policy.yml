@@ -1,0 +1,32 @@
+name: Branch policy
+
+# main takes changes from next only; every other branch goes into next first.
+#
+#   feature/fix branch --PR--> next (staging) --PR--> main (publishes)
+#
+# This check ("source-branch") is required on main by the repository ruleset,
+# so a pull request into main from any other branch can't be merged. It also
+# runs when a pull request is retargeted, so moving one to main is caught.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+jobs:
+  source-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pull requests into main come from next
+        env:
+          HEAD: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [ "$HEAD" = next ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then
+            echo "From next: allowed."
+            exit 0
+          fi
+          echo "::error::main takes pull requests from next only. Retarget this one to next (Edit, next to the title)."
+          exit 1

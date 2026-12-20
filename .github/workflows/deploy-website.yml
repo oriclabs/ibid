@@ -4,20 +4,25 @@ name: Deploy website to Cloudflare Pages
 # "ibid", served at https://ibid.oriclabs.com. ibid.tools redirects there (website/DEPLOY.md).
 # Needs two repository secrets: CLOUDFLARE_API_TOKEN (Cloudflare Pages: Edit) and
 # CLOUDFLARE_ACCOUNT_ID.
+#
+# Runs by itself when main changes website/, and when release.yml (Publish) is
+# run with "Website" ticked. From next it publishes a staging preview instead,
+# at https://next.ibid.pages.dev; ibid.oriclabs.com only ever shows main.
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
     paths:
       - 'website/**'
       - '.github/workflows/deploy-website.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: website
+  group: website-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -44,8 +49,11 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run check
 
+      # Pages publishes the production branch (main) to ibid.oriclabs.com and any
+      # other branch as a preview at <branch>.ibid.pages.dev.
       - name: Publish to Cloudflare Pages
-        run: npx wrangler@4 pages deploy dist --project-name=ibid --branch=main
+        run: npx wrangler@4 pages deploy dist --project-name=ibid --branch="$BRANCH"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BRANCH: ${{ github.ref_name }}

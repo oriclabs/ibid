@@ -194,6 +194,25 @@ npm run css:watch      # Watch Tailwind CSS changes
 - **JS unit** (`tests/extension`): library changes, automatic backups, backup validation, duplicate matching, PubMed mapping, formatted export files
 - **End-to-end** (`tests/e2e`): a real upgrade from the v0.1.0 store release with a saved library, saving from two pages at once, delete/merge/restore flows, dialogs, export and copy
 - **Contrast** (`scripts/check-contrast.cjs`): every popup, side panel, settings and help state in light and dark mode
+- **Release** (`tests/release.test.mjs`): matching versions, the Firefox add-on ID, release notes, the Edge upload
+
+### Releasing
+
+1. Raise the version in `package.json`, `browser/chrome/manifest.json` and `browser/firefox/manifest.json`.
+2. Add a `## <version>` section to `CHANGELOG.md`.
+3. Open a pull request from `next` to `main` and merge it.
+
+The Publish workflow (`.github/workflows/release.yml`) then builds and tests, publishes a GitHub release with the Chrome, Edge and Firefox zips, and submits them to the Chrome Web Store (which also serves Brave), Edge Add-ons and Firefox Add-ons. The website publishes itself whenever `main` changes `website/`.
+
+To publish only some targets, run Publish by hand (Actions → Publish → Run workflow on `main`) and tick any of Website, Chrome, Edge and Firefox, or from a terminal:
+
+```bash
+gh workflow run release.yml                                          # everything
+gh workflow run release.yml -f website=false -f firefox=false        # Chrome and Edge
+gh workflow run release.yml -f chrome=false -f edge=false -f firefox=false   # website only
+```
+
+Each target runs as its own job, so one failing doesn't stop the others, and "Re-run failed jobs" retries just that one. The workflow's header lists the secrets and variables each target needs. `npm run package` builds the same zips locally in `browser/dist/`.
 
 ## Privacy
 
@@ -240,6 +259,16 @@ Full privacy policy: [ibid.oriclabs.com/privacy](https://ibid.oriclabs.com/priva
 ## Contributing
 
 Contributions welcome! Please open an issue first to discuss what you'd like to change.
+
+### Branches
+
+```
+your branch --pull request--> next (staging) --pull request--> main (published)
+```
+
+- Start new work from `next` and open the pull request against `next`.
+- `next` is the staging branch: each push builds the store zips (Actions → CI → Artifacts) and previews the website at https://next.ibid.pages.dev.
+- `main` only takes pull requests from `next`, and nothing is pushed to it directly. Merging into `main` is a release (see [Releasing](#releasing)). Use a merge commit, not squash, so `next` and `main` keep the same history.
 
 ## License
 

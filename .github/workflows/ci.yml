@@ -1,0 +1,64 @@
+name: CI
+
+# Builds and tests the extension the same way release.yml does before it
+# publishes: on every pull request, and on pushes to next (staging) and main.
+# The "test" job is a required check for merging into next and main.
+# A push to next also keeps the store zips it built, as the staging build to
+# try before next goes to main (Actions > the run > Artifacts).
+# Any other branch can be checked by hand: Actions > CI > Run workflow.
+
+on:
+  push:
+    branches: [main, next]
+    paths-ignore:
+      - 'website/**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/ibid-core -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.14.0
+      - name: Build
+        run: |
+          npm install --no-audit --no-fund
+          npm run wasm:build
+          npm run css:build
+      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: xvfb-run -a npm run test:e2e
+      - run: xvfb-run -a npm run test:contrast
+      - name: Store packages build
+        run: |
+          node scripts/build-store-packages.js
+          echo "VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/next'
+        with:
+          name: ibid-${{ env.VERSION }}-next-${{ github.sha }}
+          path: browser/dist/*/ibid-*-v${{ env.VERSION }}.zip
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-report
+          path: tests/e2e/report
+          if-no-files-found: ignore
