@@ -195,4 +195,112 @@ test.describe('Recheck fixes', () => {
     await expect(page.locator('#btn-import-selected')).toBeEnabled();
     await page.close();
   });
+
+  // --- Remaining UI and performance items (R2-12 to R2-14) -----------------------
+
+  test('type chips show any of the chosen types', async () => {
+    await seed({ citations: [{ ...A, id: 'j' }, { id: 'b', type: 'book', title: 'A book here' }, { id: 'w', type: 'webpage', title: 'A web page' }] });
+    const page = await ctx.context.newPage();
+    await page.goto(ctx.sidepanelUrl);
+    await page.locator('.lib-chip[data-chip="article-journal"]').click();
+    await page.locator('.lib-chip[data-chip="book"]').click();
+    await expect(page.locator('#lib-count')).toHaveText('2 of 3');
+    await page.locator('.lib-chip[data-chip="starred"]').click();
+    await expect(page.locator('#lib-count')).toHaveText('0 of 3');
+    await page.close();
+  });
+
+  test('starring row 60 keeps 60 rows shown and the focus on that star', async () => {
+    const many = Array.from({ length: 70 }, (_, i) => ({
+      id: `r${i}`, type: 'book', title: `Book number ${String(i + 1).padStart(3, '0')}`,
+      _dateAdded: new Date(Date.UTC(2024, 0, 1) - i * 60000).toISOString(),
+    }));
+    await seed({ citations: many });
+    const page = await ctx.context.newPage();
+    await page.goto(ctx.sidepanelUrl);
+    await page.locator('#btn-show-more').click();
+    await expect(page.locator('.citation-row')).toHaveCount(70);
+    const star = page.locator('.citation-row').nth(59).locator('.btn-star');
+    const label = await star.getAttribute('aria-label');
+    await star.click();
+    await expect.poll(async () => (await stored(page, 'citations')).filter((c) => c._starred).length).toBe(1);
+    await expect(page.locator('.citation-row')).toHaveCount(70);
+    await expect(page.locator(`.btn-star[aria-label="${label}"]`)).toBeFocused();
+    await expect(page.locator(`.btn-star[aria-label="${label}"]`)).toHaveAttribute('aria-pressed', 'true');
+    await page.close();
+  });
+
+  test('the preview uses the style of the project being viewed', async () => {
+    await seed({
+      citations: [{ ...A, id: 'both', _projectIds: ['p1', 'p2'] }],
+      projects: [{ id: 'p1', name: 'One', defaultStyle: 'apa' }, { id: 'p2', name: 'Two', defaultStyle: 'ieee' }],
+    });
+    const page = await ctx.context.newPage();
+    await page.goto(ctx.sidepanelUrl);
+    await page.locator('#lib-project-filter').selectOption('p2');
+    await page.locator('.btn-preview-toggle').first().click();
+    await expect(page.locator('.cite-preview:not(.hidden)')).toHaveAttribute('data-style', /ieee/);
+    await page.locator('#lib-project-filter').selectOption('p1');
+    await page.locator('.btn-preview-toggle').first().click();
+    await expect(page.locator('.cite-preview:not(.hidden)')).toHaveAttribute('data-style', /apa/);
+    await page.close();
+  });
+
+  test('a long DOI wraps instead of widening a narrow panel', async () => {
+    const longDoi = `10.1234/${'x'.repeat(300)}`;
+    await seed({ citations: [{ ...A, id: 'long', DOI: longDoi, title: `T${'y'.repeat(200)}` }] });
+    const page = await ctx.context.newPage();
+    await page.setViewportSize({ width: 340, height: 700 });
+    await page.goto(ctx.sidepanelUrl);
+    await page.locator('.btn-preview-toggle').first().click();
+    await expect(page.locator('.preview-bib-output')).toContainText('xxxx', { timeout: 10000 });
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width).toBeLessThanOrEqual(341);
+    await page.close();
+  });
+
+  test('Dupes scans 2,000 entries without DOIs quickly', async () => {
+    const many = Array.from({ length: 2000 }, (_, i) => ({
+      id: `t${i}`, type: 'article-journal', title: `A shared long prefix for every title in this test, number ${i}`,
+    }));
+    await seed({ citations: many });
+    const page = await ctx.context.newPage();
+    await page.goto(ctx.sidepanelUrl);
+    await expect(page.locator('#lib-count')).toHaveText('2000 of 2000');
+    const ms = await page.evaluate(async () => {
+      const t = performance.now();
+      document.querySelector('#btn-find-dupes').click();
+      while (!/No duplicates found/.test(document.querySelector('#dupe-content').textContent)) await new Promise((r) => setTimeout(r, 5));
+      return performance.now() - t;
+    });
+    console.log(`Dupes scan of 2,000 entries: ${Math.round(ms)} ms`);
+    expect(ms).toBeLessThan(1500);
+    await page.close();
+  });
+
+  // --- PDF text: the page's bytes, in parts -----------------------------------------
+
+  test('the service worker assembles a PDF sent in parts and refuses bad uploads', async () => {
+    await seed({});
+    const page = await ctx.context.newPage();
+    await page.goto(ctx.sidepanelUrl);
+    const answers = await page.evaluate(async () => {
+      const send = (m) => chrome.runtime.sendMessage({ action: 'extractPdfText', ...m });
+      const b64 = (s) => btoa(s);
+      return {
+        first: await send({ id: 'u1', part: 0, parts: 2, size: 10, data: b64('%PDF-') }),
+        last: await send({ id: 'u1', part: 1, parts: 2, size: 10, data: b64('1.7\n%') }),
+        tooLarge: await send({ id: 'u2', part: 0, parts: 1, size: 60 * 1024 * 1024, data: b64('x') }),
+        badPart: await send({ id: 'u3', part: 5, parts: 2, size: 4, data: b64('abcd') }),
+        notWeb: await send({ url: 'file:///C:/secret.pdf' }),
+      };
+    });
+    expect(answers.first).toEqual({ pending: true });
+    // Assembled and handed to the engine: a text or the engine's own complaint, not an upload error
+    expect(JSON.stringify(answers.last)).not.toMatch(/Bad PDF upload|too large/);
+    expect(answers.tooLarge.error).toMatch(/too large/);
+    expect(answers.badPart.error).toMatch(/Bad PDF upload/);
+    expect(answers.notWeb.error).toMatch(/web addresses/);
+    await page.close();
+  });
 });

@@ -117,7 +117,8 @@ test.describe('P3 fixes', () => {
     await page.goto(ctx.optionsUrl);
     await page.locator('#btn-clear').click();
     await page.locator('#ibid-dlg-confirm').click();
-    await expect(page.locator('[role="alertdialog"]')).toContainText('Automatic backups');
+    // The confirm dialog may still be closing: look at the message that follows it
+    await expect(page.getByRole('alertdialog', { name: /All data cleared/ })).toContainText('Automatic backups');
     await page.locator('#ibid-dlg-ok').click();
     expect(await stored(page, 'citations')).toEqual([]);
     expect(await stored(page, 'theme')).toBeUndefined();

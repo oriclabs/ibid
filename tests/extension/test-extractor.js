@@ -186,6 +186,8 @@ function loadContentScript(file, { url, bodyText = '', elements = {}, title = ''
     TextDecoder,
     URL,
     console,
+    btoa,
+    atob,
     fetch: fetch || (async () => { throw new Error('offline'); }),
     // The PDF script polls for a text layer; there is none here, so don't wait
     setTimeout: (fn) => setImmediate(fn),
@@ -326,6 +328,28 @@ describe('PDF metadata (pdf-extractor.js)', () => {
   itAsync('an XMP entity outside Unicode is kept as written instead of stopping the read', async () => {
     const m = await extractPdf(pdfBytes({ xmp: xmpPacket('<dc:title>Odd &#x110000; Title &#0; Here &#233;</dc:title>') }));
     assertEqual(m.title, 'Odd &#x110000; Title &#0; Here \u00e9');
+  });
+  itAsync('the PDF is downloaded once: its bytes, not its address, go to the engine', async () => {
+    const bytes = pdfBytes({ xmp: standard });
+    let fetches = 0;
+    const messages = [];
+    const listener = loadContentScript('pdf-extractor.js', {
+      url: 'https://files.example.org/download?id=7',
+      contentType: 'application/pdf',
+      fetch: async () => {
+        fetches++;
+        return { ok: true, headers: { get: (h) => (h === 'content-type' ? 'application/pdf' : null) },
+          arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+      },
+      sendMessage: async (m) => { messages.push(m); return { text: '' }; },
+    });
+    await new Promise((resolve) => listener({ action: 'extractMetadata' }, {}, resolve));
+    assertEqual(fetches, 1);
+    const pdf = messages.filter((m) => m.action === 'extractPdfText');
+    assertEqual(pdf.length, 1);
+    assertEqual(pdf[0].url, undefined);
+    assertEqual(pdf[0].size, bytes.length);
+    assertEqual(Buffer.from(pdf[0].data, 'base64').toString('latin1'), Buffer.from(bytes).toString('latin1'));
   });
   itAsync('without an XMP DOI, the DOI in the file is still used', async () => {
     const m = await extractPdf(pdfBytes({ content: '(doi 10.9999/only.one.here)' }));

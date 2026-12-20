@@ -164,14 +164,11 @@ function applyFiltersAndRender() {
   }
 
   // Chip filters
+  // Type chips show any of the chosen types; Starred narrows that to starred entries
   if (activeChips.size > 0) {
-    filtered = filtered.filter(c => {
-      for (const chip of activeChips) {
-        if (chip === 'starred') { if (!c._starred) return false; }
-        else { if (c.type !== chip) return false; }
-      }
-      return true;
-    });
+    const types = [...activeChips].filter((chip) => chip !== 'starred');
+    const starredOnly = activeChips.has('starred');
+    filtered = filtered.filter((c) => (!starredOnly || c._starred) && (types.length === 0 || types.includes(c.type)));
   }
 
   // Tag filters
@@ -260,8 +257,32 @@ function destroyPreviewPickers() {
   previewPickers.clear();
 }
 
+// What the list is filtered and sorted by: while it stays the same, a re-render (after a
+// star, an edit or a change in another window) keeps how far the list was shown, where it
+// was scrolled, the open preview and the focused control
+let lastViewKey = '';
+function viewKey() {
+  return JSON.stringify([$('#search').value, [...activeChips].sort(), [...activeTagFilters].sort(),
+    $('#lib-project-filter').value, $('#lib-sort').value]);
+}
+
 function renderCitations(citations) {
   const list = $('#citation-list');
+  const key = viewKey();
+  const sameView = key === lastViewKey;
+  lastViewKey = key;
+  const keep = sameView ? {
+    shown: renderOffset,
+    scroll: list.scrollTop,
+    preview: list.querySelector('.cite-preview:not(.hidden)')?.dataset.ref,
+    focus: (() => {
+      const el = document.activeElement;
+      if (!(el instanceof HTMLElement) || !list.contains(el)) return null;
+      const ref = el.closest('[data-ref]')?.dataset.ref;
+      const kind = [...el.classList].find((c) => /^(btn-|cite-select|preview-)/.test(c));
+      return ref && kind ? { ref, kind, mode: el.dataset.mode } : null;
+    })(),
+  } : null;
   currentRenderList = citations;
   renderOffset = 0;
   destroyPreviewPickers(); // their rows are about to be replaced
@@ -295,10 +316,22 @@ function renderCitations(citations) {
     return;
   }
 
-  const toRender = citations.slice(0, RENDER_BATCH);
+  const toRender = citations.slice(0, Math.max(RENDER_BATCH, keep?.shown || 0));
   renderOffset = toRender.length;
   list.innerHTML = toRender.map(renderCitationRow).join('');
   if (renderOffset < citations.length) list.insertAdjacentHTML('beforeend', showMoreButton());
+  if (keep) restoreView(list, keep);
+}
+
+function restoreView(list, keep) {
+  if (keep.preview && previewOf(keep.preview)) openPreview(keep.preview);
+  list.scrollTop = keep.scroll;
+  if (keep.focus) {
+    const row = [...list.querySelectorAll('.citation-row')].find((r) => r.dataset.ref === keep.focus.ref);
+    const candidates = row ? [...row.querySelectorAll(`.${CSS.escape(keep.focus.kind)}`)] : [];
+    const el = candidates.find((c) => !keep.focus.mode || c.dataset.mode === keep.focus.mode) || candidates[0];
+    el?.focus({ preventScroll: true });
+  }
 }
 
 function showMoreCitations() {
@@ -371,7 +404,7 @@ function renderCitationRow(item) {
             <div class="flex items-start gap-2">
               <input type="checkbox" class="cite-select mt-1 rounded text-saffron-700 dark:text-saffron-400 focus:ring-saffron-500 shrink-0" data-ref="${ref}" ${isSelected ? 'checked' : ''} aria-label="Select ${esc(title)}">
               <button type="button" class="min-w-0 flex-1 text-left btn-preview-toggle rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-saffron-500" data-ref="${ref}" aria-expanded="false" title="Show the formatted citation">
-                <span class="block font-medium text-sm leading-snug line-clamp-2 break-words">${esc(title)}</span>
+                <span class="block font-medium text-sm leading-snug line-clamp-2 [overflow-wrap:anywhere]">${esc(title)}</span>
                 <span class="flex items-center gap-1.5 mt-0.5 min-w-0">
                   <span class="text-[11px] px-1 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 shrink-0">${esc(typeLabel)}</span>
                   <span class="text-xs text-zinc-500 dark:text-zinc-400 truncate">${esc(authors)}${esc(authors && date ? ' (' + date + ')' : date)}</span>
@@ -402,14 +435,14 @@ function renderCitationRow(item) {
               <span class="text-[11px] text-zinc-500 dark:text-zinc-400 flex-1">Preview</span>
               <button class="preview-copy-bib text-[11px] text-saffron-700 dark:text-saffron-400 hover:text-saffron-800 font-medium" data-ref="${ref}">Copy Bib</button>
             </div>
-            <div class="preview-bib-output text-[11px] leading-relaxed text-zinc-700 dark:text-zinc-300 mb-1.5 pb-1.5 border-b border-zinc-200 dark:border-zinc-700 select-all"><span class="text-zinc-500 dark:text-zinc-400 italic">Loading preview...</span></div>
+            <div class="preview-bib-output text-[11px] leading-relaxed text-zinc-700 dark:text-zinc-300 mb-1.5 pb-1.5 border-b border-zinc-200 dark:border-zinc-700 select-all min-w-0 [overflow-wrap:anywhere]"><span class="text-zinc-500 dark:text-zinc-400 italic">Loading preview...</span></div>
             <div class="flex items-center gap-1.5">
               <span class="text-[11px] text-zinc-500 dark:text-zinc-400 uppercase tracking-wider shrink-0">In-text</span>
               <div class="inline-flex rounded overflow-hidden border border-zinc-200 dark:border-zinc-600 shrink-0">
                 <button class="preview-pn-btn text-[11px] px-1.5 py-0.5 bg-saffron-500 text-zinc-900" data-ref="${ref}" data-mode="parenthetical" aria-label="Parenthetical, (Author, Year)" aria-pressed="true" title="Parenthetical: (Author, Year)">P</button>
                 <button class="preview-pn-btn text-[11px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300" data-ref="${ref}" data-mode="narrative" aria-label="Narrative, Author (Year)" aria-pressed="false" title="Narrative: Author (Year)">N</button>
               </div>
-              <div class="preview-intext-output text-[11px] text-zinc-500 dark:text-zinc-400 select-all flex-1"><span class="text-zinc-500 dark:text-zinc-400 italic">...</span></div>
+              <div class="preview-intext-output text-[11px] text-zinc-500 dark:text-zinc-400 select-all flex-1 min-w-0 [overflow-wrap:anywhere]"><span class="text-zinc-500 dark:text-zinc-400 italic">...</span></div>
               <button class="preview-copy-intext text-[11px] px-2 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 hover:bg-saffron-200 dark:hover:bg-saffron-900/50 font-medium shrink-0 transition-colors" data-ref="${ref}">Copy</button>
             </div>
           </div>
@@ -432,7 +465,10 @@ function isNarrative(preview) {
 /** The style a preview starts with: the entry's project style, else the default style. */
 async function startingStyleFor(item) {
   const { defaultStyle, projects = [] } = await chrome.storage.local.get(['defaultStyle', 'projects']);
-  const projectId = (Array.isArray(item?._projectIds) && item._projectIds[0]) || item?._project;
+  // The project being viewed decides when the entry is filed in it; otherwise its first project
+  const filed = [...(Array.isArray(item?._projectIds) ? item._projectIds : []), item?._project].filter(Boolean);
+  const viewing = $('#lib-project-filter').value;
+  const projectId = filed.includes(viewing) ? viewing : filed[0];
   const project = projects.find((p) => p.id === projectId);
   return IbidUtils.canonicalStyleId(project?.defaultStyle || defaultStyle || 'apa');
 }
@@ -1748,24 +1784,25 @@ function normalizeForDupe(s) {
   return IbidUtils.normalizeTitle(s);
 }
 
-/** Why two entries look like the same work, or null. */
-function dupeReason(a, b) {
-  if (a.DOI && b.DOI) {
-    // Two different DOIs are two works, however alike the rest looks
-    return String(a.DOI).toLowerCase() === String(b.DOI).toLowerCase() ? 'Same DOI' : null;
-  }
-  const isbnA = typeof a.ISBN === 'string' ? a.ISBN.replace(/[-\s]/g, '') : '';
-  const isbnB = typeof b.ISBN === 'string' ? b.ISBN.replace(/[-\s]/g, '') : '';
-  if (isbnA && isbnA === isbnB
-      && a.type !== 'chapter' && b.type !== 'chapter') return 'Same ISBN'; // chapters share their book's ISBN
-  if (a.title && b.title) {
-    const na = normalizeForDupe(a.title), nb = normalizeForDupe(b.title);
-    const books = [a, b].map((x) => normalizeForDupe(x['container-title']));
+/** What duplicate matching compares in an entry, worked out once per entry. */
+function dupeKeys(c) {
+  const title = c.title ? normalizeForDupe(c.title) : '';
+  return {
+    doi: c.DOI ? String(c.DOI).toLowerCase() : '',
+    isbn: typeof c.ISBN === 'string' && c.type !== 'chapter' ? c.ISBN.replace(/[-\s]/g, '') : '', // chapters share their book's ISBN
     // Stricter than at save time for Latin titles (a short one such as "Introduction" is
     // common to many works); a non-Latin title of 4+ characters counts, as elsewhere
-    const distinctive = na.length > 15 || (IbidUtils.titleIsDistinctive(na) && /[^\x00-\x7f]/.test(na));
-    if (distinctive && na === nb && !(books[0] && books[1] && books[0] !== books[1])) return 'Same title';
-  }
+    title: title.length > 15 || (IbidUtils.titleIsDistinctive(title) && /[^\x00-\x7f]/.test(title)) ? title : '',
+    book: normalizeForDupe(c['container-title']),
+  };
+}
+
+/** Why two entries (by their dupeKeys) look like the same work, or null. */
+function dupeReason(a, b) {
+  // Two different DOIs are two works, however alike the rest looks
+  if (a.doi && b.doi) return a.doi === b.doi ? 'Same DOI' : null;
+  if (a.isbn && a.isbn === b.isbn) return 'Same ISBN';
+  if (a.title && a.title === b.title && !(a.book && b.book && a.book !== b.book)) return 'Same title';
   return null;
 }
 
@@ -1780,19 +1817,34 @@ function scanDuplicates() {
   const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const groupDoi = list.map((c) => (c && c.DOI ? String(c.DOI).toLowerCase() : ''));
   const reasons = new Map();
-  for (let i = 0; i < list.length; i++) {
-    if (!list[i] || typeof list[i] !== 'object') continue;
-    for (let j = i + 1; j < list.length; j++) {
-      if (!list[j] || typeof list[j] !== 'object') continue;
-      const reason = dupeReason(list[i], list[j]);
-      if (!reason) continue;
-      const ri = find(i), rj = find(j);
-      if (ri === rj) continue;
-      if (groupDoi[ri] && groupDoi[rj] && groupDoi[ri] !== groupDoi[rj]) continue;
-      parent[rj] = ri;
-      groupDoi[ri] = groupDoi[ri] || groupDoi[rj];
-      if (!reasons.has(ri)) reasons.set(ri, reasons.get(rj) || reason);
+  const keys = list.map((c) => (c && typeof c === 'object' ? dupeKeys(c) : null));
+  // Only entries that share a DOI, ISBN or title can match: compare within those buckets
+  const buckets = new Map();
+  keys.forEach((k, i) => {
+    if (!k) return;
+    for (const key of [k.doi && `d:${k.doi}`, k.isbn && `i:${k.isbn}`, k.title && `t:${k.title}`]) {
+      if (!key) continue;
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(i);
     }
+  });
+  const pairs = new Set();
+  for (const indices of buckets.values()) {
+    for (let x = 0; x < indices.length; x++) {
+      for (let y = x + 1; y < indices.length; y++) pairs.add(indices[x] * list.length + indices[y]);
+    }
+  }
+  // In list order, as a scan of every pair would meet them
+  for (const pair of [...pairs].sort((p, q) => p - q)) {
+    const i = Math.floor(pair / list.length), j = pair % list.length;
+    const reason = dupeReason(keys[i], keys[j]);
+    if (!reason) continue;
+    const ri = find(i), rj = find(j);
+    if (ri === rj) continue;
+    if (groupDoi[ri] && groupDoi[rj] && groupDoi[ri] !== groupDoi[rj]) continue;
+    parent[rj] = ri;
+    groupDoi[ri] = groupDoi[ri] || groupDoi[rj];
+    if (!reasons.has(ri)) reasons.set(ri, reasons.get(rj) || reason);
   }
   const byRoot = new Map();
   for (let i = 0; i < list.length; i++) {

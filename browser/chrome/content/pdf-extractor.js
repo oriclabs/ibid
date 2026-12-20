@@ -168,6 +168,32 @@ if (!window.__ibidPdfExtractorLoaded) {
     }
 
     /** Text of an XML fragment: tags removed, entities decoded, spaces collapsed. */
+    // Larger PDFs aren't read whole; the same limit as the service worker's
+    const MAX_PDF_BYTES = 50 * 1024 * 1024;
+    // Sent in parts: one message must stay well under the browser's 64 MB message limit
+    const PDF_PART_BYTES = 8 * 1024 * 1024;
+
+    function toBase64(bytes) {
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(binary);
+    }
+
+    /** Hand the PDF's bytes to the service worker for its text; its answer, or an error. */
+    async function sendPdfBytes(bytes) {
+      const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      const parts = Math.max(1, Math.ceil(bytes.length / PDF_PART_BYTES));
+      let answer;
+      for (let part = 0; part < parts; part++) {
+        answer = await chrome.runtime.sendMessage({
+          action: 'extractPdfText', id, part, parts, size: bytes.length,
+          data: toBase64(bytes.subarray(part * PDF_PART_BYTES, (part + 1) * PDF_PART_BYTES)),
+        });
+        if (!answer || answer.error) return answer;
+      }
+      return answer;
+    }
+
     /** The character for a numeric entity, or the entity as written when it names none. */
     function codePoint(n, original) {
       return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : original;
@@ -370,8 +396,9 @@ if (!window.__ibidPdfExtractorLoaded) {
         // If we got HTML back instead of PDF (pdf.js viewer), skip binary parsing
         if (contentType.includes('text/html')) throw new Error('Got HTML, not PDF binary');
         // A very large PDF isn't read whole: what the header text gave is kept
-        if (Number(res.headers.get('content-length')) > 50 * 1024 * 1024) throw new Error('PDF too large to scan');
+        if (Number(res.headers.get('content-length')) > MAX_PDF_BYTES) throw new Error('PDF too large to scan');
         const bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.length > MAX_PDF_BYTES) throw new Error('PDF too large to scan');
         const info = parsePdfInfo(bytes);
 
           if (info.Title && !meta.title) meta.title = info.Title;
@@ -402,10 +429,8 @@ if (!window.__ibidPdfExtractorLoaded) {
 
           // 5. Try Rust WASM pdf-extract for full text extraction
           try {
-            const textResult = await chrome.runtime.sendMessage({
-              action: 'extractPdfText',
-              url: window.location.href,
-            });
+            // The bytes just downloaded go to the engine, so the PDF isn't downloaded twice
+            const textResult = await sendPdfBytes(bytes);
             if (textResult?.text) {
               const fullText = textResult.text;
 

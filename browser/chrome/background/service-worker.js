@@ -67,6 +67,50 @@ const EXTRA_STYLE_FILES = { 'mla8': 'styles/csl/mla8.csl' };
 // A PDF larger than this isn't read for its text (the page's own scan has its identifiers)
 const MAX_PDF_BYTES = 50 * 1024 * 1024;
 
+// PDFs the page has already downloaded arrive here in parts (see pdf-extractor.js)
+const pdfUploads = new Map(); // id → { parts, size, chunks, received, timer }
+
+function base64Bytes(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Take one part of an uploaded PDF; the whole file once every part is in, else null. */
+function receivePdfPart({ id, part, parts, size, data }) {
+  if (typeof id !== 'string' || !id || id.length > 100) throw new Error('Bad PDF upload');
+  if (!(Number.isInteger(size) && size > 0 && size <= MAX_PDF_BYTES)) throw new Error('The PDF is too large to read its text');
+  if (!(Number.isInteger(parts) && parts >= 1 && parts <= 64 && Number.isInteger(part) && part >= 0 && part < parts)) {
+    throw new Error('Bad PDF upload');
+  }
+  let upload = pdfUploads.get(id);
+  if (!upload) {
+    // At most a few at once; an abandoned one is forgotten after a minute
+    if (pdfUploads.size >= 3) {
+      const [oldest] = pdfUploads.keys();
+      clearTimeout(pdfUploads.get(oldest).timer);
+      pdfUploads.delete(oldest);
+    }
+    upload = { parts, size, chunks: new Array(parts), received: 0, timer: setTimeout(() => pdfUploads.delete(id), 60000) };
+    pdfUploads.set(id, upload);
+  }
+  if (upload.parts !== parts || upload.size !== size) throw new Error('Bad PDF upload');
+  if (!upload.chunks[part]) {
+    upload.chunks[part] = base64Bytes(data);
+    upload.received++;
+  }
+  if (upload.received < parts) return null;
+  clearTimeout(upload.timer);
+  pdfUploads.delete(id);
+  const total = upload.chunks.reduce((n, c) => n + c.length, 0);
+  if (total !== size) throw new Error('Bad PDF upload');
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const c of upload.chunks) { bytes.set(c, at); at += c.length; }
+  return bytes;
+}
+
 /** A response body as bytes, refusing one larger than `max` without reading all of it. */
 async function readCapped(res, max) {
   const declared = Number(res.headers.get('content-length'));
@@ -890,7 +934,13 @@ async function handleMessage(message) {
 
     case 'extractPdfText': {
       try {
-        // Only a web address (the tab's PDF); anything else is refused
+        // The page already has the file: it sends the bytes, so the PDF is downloaded once
+        if (typeof message.data === 'string') {
+          const bytes = receivePdfPart(message);
+          if (!bytes) return { pending: true };
+          return { text: engine.extractPdfText(bytes) };
+        }
+        // Otherwise (the popup, when the page can't read the file) only a web address
         const url = globalThis.IbidUtils.safeHttpUrl(message.url);
         if (!url) return { error: 'Only PDFs from web addresses can be read' };
         // 12 s and 50 MB at most: past that, the page's own scan (identifiers from the first
