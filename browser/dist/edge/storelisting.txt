@@ -55,7 +55,7 @@ Library Management
   - Organize citations into projects
   - Star, tag, and search your references
   - Inline citation preview with per-entry style selection
-  - Duplicate detection, with merging that keeps every tag, note and project
+  - Duplicate detection that never mixes up two works with different DOIs, and merging that keeps every tag, note and project
   - Automatic backups: the last five versions of your library are kept before deletes, merges, restores and updates, and can be put back from Settings
   - Add entries manually with a built-in form
   - Side panel stays open while you research
@@ -66,10 +66,12 @@ Import & Export
   - Filter exports by project, type, or starred status
 
 Additional
-  - Dark mode
+  - Light and dark themes, or follow your computer's setting
   - Keyboard shortcuts (Alt+Shift+C to cite, Alt+Shift+L for your library)
+  - Type "cite" in the address bar to search your library or cite a DOI, ISBN or URL
   - Context menu integration
   - Session persistence — reopen the popup without losing your work
+  - Works with the keyboard and screen readers; text meets WCAG AA contrast in both themes
 
 PRIVACY
 

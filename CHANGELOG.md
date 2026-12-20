@@ -9,6 +9,9 @@ Each release's section becomes its notes on GitHub. The release workflow
 - Saved citations survive upgrades and recover automatically from the extension's own backups if they ever go missing.
 - Clear All Data keeps a backup first. Deleting the backups is a separate button in Settings.
 - Changes from the popup and the side panel no longer overwrite each other.
+- Delete, edit, star, merge and Update only ever change the citation you picked, even if another Ibid window changed your library meanwhile.
+- Two papers with different DOIs are never treated as one, whether you save, import or merge duplicates. Another chapter of a saved book is no longer taken for it.
+- A change that keeps a backup first stops, and says so, if the backup can't be saved.
 
 ### Better citations
 - Dates: seasons, "circa" and free text are kept, and impossible days or months are dropped instead of printed.
@@ -16,6 +19,8 @@ Each release's section becomes its notes on GitHub. The release workflow
 - DOIs resolve through doi.org first, so more papers get full details.
 - Duplicate detection copes with accents and punctuation, and no longer mixes up chapters of the same book.
 - Styles that have no reference-list entry now say so instead of copying nothing.
+- BibTeX, RIS, CSV, EndNote XML and PubMed files import more faithfully, and malformed files no longer stop the import.
+- PDFs are downloaded once, and their embedded title, authors and DOI are read more reliably.
 
 ### Easier to use
 - Keyboard shortcuts: Alt+Shift+C cites the page and Alt+Shift+L opens the library. Change them from Settings.

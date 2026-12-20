@@ -15,6 +15,9 @@ async function launchWithExtension({ extensionPath = EXTENSION_PATH, userDataDir
   const context = await chromium.launchPersistentContext(userDataDir, {
     headless: false,
     ...(process.env.IBID_CHROMIUM ? { executablePath: process.env.IBID_CHROMIUM } : {}),
+    // IBID_COLOR_SCHEME=light|dark fixes the theme pages see (store screenshots use light),
+    // whatever the computer running the tests is set to
+    ...(process.env.IBID_COLOR_SCHEME ? { colorScheme: process.env.IBID_COLOR_SCHEME } : {}),
     args: [
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
