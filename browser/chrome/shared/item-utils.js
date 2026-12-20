@@ -322,6 +322,18 @@
    * @param {object} options.matchUrl - also treat identical URLs as duplicates. Bulk imports
    *   turn this off, since chapters of one book often share a URL.
    */
+  /** Both entries have a DOI and the DOIs differ: they are different works, whatever else matches. */
+  function doiConflict(a, b) {
+    return Boolean(a?.DOI && b?.DOI && String(a.DOI).toLowerCase() !== String(b.DOI).toLowerCase());
+  }
+
+  /** Two chapters with known, different books ("Introduction" in two books is two works). */
+  function differentBooks(a, b) {
+    const ca = normalizeTitle(a?.['container-title']);
+    const cb = normalizeTitle(b?.['container-title']);
+    return Boolean(ca && cb && ca !== cb);
+  }
+
   function findDuplicate(newItem, existing, { matchUrl = true } = {}) {
     const isbn = normalizedIsbn(newItem);
     const title = normalizeTitle(newItem.title);
@@ -329,10 +341,11 @@
     const isbnCounts = isbn && newItem.type !== 'chapter';
     for (const ex of existing || []) {
       if (newItem.DOI && ex.DOI && String(newItem.DOI).toLowerCase() === String(ex.DOI).toLowerCase()) return ex;
+      if (doiConflict(newItem, ex)) continue;
       if (isbnCounts && ex.type !== 'chapter' && isbn === normalizedIsbn(ex)) return ex;
       if (matchUrl && newItem.URL && ex.URL && newItem.URL === ex.URL
           && !/^https?:\/\/(www\.)?(google|bing|yahoo)\./.test(newItem.URL)) return ex;
-      if (titleIsDistinctive(title) && title === normalizeTitle(ex.title)) return ex;
+      if (titleIsDistinctive(title) && title === normalizeTitle(ex.title) && !differentBooks(newItem, ex)) return ex;
     }
     return null;
   }
@@ -451,7 +464,18 @@
     });
   }
 
-  function indexOfRef(citations, ref) {
+  /**
+   * With `expected` (the entry as it was when the user started the action), the position is
+   * only returned while that entry is still there unchanged: if another page removed or
+   * edited it meanwhile, the ref could otherwise land on a different entry with the same ID.
+   */
+  function indexOfRef(citations, ref, expected) {
+    const i = indexOfRefPosition(citations, ref);
+    if (i < 0 || expected === undefined) return i;
+    return JSON.stringify(citations[i]) === JSON.stringify(expected) ? i : -1;
+  }
+
+  function indexOfRefPosition(citations, ref) {
     const text = String(ref ?? '');
     const sep = text.indexOf(':');
     if (sep < 0) return -1;
@@ -487,8 +511,9 @@
       const i = list.findIndex((c) => c?.DOI && String(c.DOI).toLowerCase() === doi);
       if (i >= 0) return i;
     }
-    if (isbn) {
-      const i = list.findIndex((c) => c && normalizedIsbn(c) === isbn);
+    // A chapter shares its book's ISBN with every other chapter, so the ISBN can't pick one.
+    if (isbn && item.type !== 'chapter') {
+      const i = list.findIndex((c) => c && c.type !== 'chapter' && normalizedIsbn(c) === isbn && !doiConflict(item, c));
       if (i >= 0) return i;
     }
     if ((doi || isbn) && !loose) return -1;
@@ -625,8 +650,9 @@
       else if (/^\d{1,4}(-\d{1,2}){0,2}$/.test(text)) out.issued = { 'date-parts': [validDateParts(text.split('-').map(Number))] };
       else {
         // Free text such as "Spring 2024": the formatter needs a year, the text is kept too.
+        // Text without a year ("in press", "forthcoming") is kept as written.
         const year = text.match(/\b(\d{4})\b/);
-        if (year) out.issued = { 'date-parts': [[Number(year[1])]], raw: text };
+        out.issued = year ? { 'date-parts': [[Number(year[1])]], raw: text } : { literal: text };
       }
     }
 
@@ -851,7 +877,9 @@
       const current = Array.isArray(citations) ? citations : [];
       const next = change(current.slice());
       if (!next) return null;
-      if (snapshotReason) await takeSnapshot(snapshotReason);
+      if (snapshotReason && !(await takeSnapshot(snapshotReason))) {
+        throw new Error('Could not save a backup of your library first, so nothing was changed.');
+      }
       await saveCitations(next);
       return next;
     });
@@ -1037,21 +1065,28 @@ ${fragment}
   //
   // Before a change that affects many entries (bulk delete, merge, deleting a project,
   // restoring a backup), the library is copied so it can be put back from Settings.
-  // Snapshots stay on the device and are removed by "Clear All Data".
+  // Snapshots stay on the device. "Clear All Data" keeps them (it takes one first);
+  // "Delete automatic backups" in Settings removes them.
 
   const SNAPSHOT_KEY = 'librarySnapshots';
   const MAX_SNAPSHOTS = 5;
 
-  /** Call while holding the library lock. A snapshot that can't be saved never blocks the change. */
+  /**
+   * Call while holding the library lock. Returns true when the library is safe to change:
+   * a snapshot was saved, or there is nothing to keep (no citations, projects or tags).
+   * Returns false when a snapshot was needed and couldn't be saved; callers that promise a
+   * backup must then stop.
+   */
   async function takeSnapshot(reason, { now = new Date().toISOString() } = {}) {
     try {
       const data = await chrome.storage.local.get(['citations', 'projects', 'tags', SNAPSHOT_KEY]);
-      if (!Array.isArray(data.citations) || data.citations.length === 0) return false;
+      const filled = (v) => Array.isArray(v) && v.length > 0;
+      if (!filled(data.citations) && !filled(data.projects) && !filled(data.tags)) return true;
       const earlier = Array.isArray(data[SNAPSHOT_KEY]) ? data[SNAPSHOT_KEY] : [];
       const snapshot = {
         at: now,
         reason: String(reason),
-        citations: data.citations,
+        citations: Array.isArray(data.citations) ? data.citations : [],
         projects: Array.isArray(data.projects) ? data.projects : [],
         tags: Array.isArray(data.tags) ? data.tags : [],
       };
@@ -1066,7 +1101,7 @@ ${fragment}
    * If the saved library has gone missing or is no longer a list, while a snapshot exists,
    * put the latest snapshot back. A damaged value is kept under `libraryDamagedCopy` first,
    * never deleted. An empty list is a real library (the user deleted everything) and is
-   * left alone, as is a library with no snapshots ("Clear All Data" removes both).
+   * left alone, as is a library with no snapshots.
    * Returns the reason of the snapshot put back, or ''.
    */
   async function recoverLibraryIfLost() {
@@ -1096,7 +1131,9 @@ ${fragment}
     return withLibraryLock(async () => {
       const snapshot = (await listSnapshots()).find((s) => s.at === at);
       if (!snapshot) throw new Error('That automatic backup is no longer available.');
-      await takeSnapshot('Before putting back an automatic backup');
+      if (!(await takeSnapshot('Before putting back an automatic backup'))) {
+        throw new Error('Could not save a backup of your library first, so nothing was changed.');
+      }
       await chrome.storage.local.set({ citations: snapshot.citations, projects: snapshot.projects, tags: snapshot.tags });
       return snapshot;
     });

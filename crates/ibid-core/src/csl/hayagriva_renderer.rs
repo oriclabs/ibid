@@ -13,15 +13,18 @@ use hayagriva::{
     Entry, Formatting,
 };
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 // Embedded en-US locale (32KB) — the only locale needed for an English-only app
 const EN_US_LOCALE_XML: &str = include_str!("locales-en-US.xml");
 
-fn en_us_locale() -> Vec<citationberg::Locale> {
-    match LocaleFile::from_xml(EN_US_LOCALE_XML) {
+/// The en-US locale, parsed once: every render used to parse its 32 KB again
+fn en_us_locale() -> &'static [citationberg::Locale] {
+    static LOCALE: std::sync::OnceLock<Vec<citationberg::Locale>> = std::sync::OnceLock::new();
+    LOCALE.get_or_init(|| match LocaleFile::from_xml(EN_US_LOCALE_XML) {
         Ok(lf) => vec![lf.into()],
         Err(_) => Vec::new(),
-    }
+    })
 }
 
 // =============================================================================
@@ -294,9 +297,41 @@ fn csl_item_to_entry(item: &CslItem) -> Entry {
 // Public rendering API
 // =============================================================================
 
-fn parse_style(style_xml: &str) -> Result<citationberg::IndependentStyle> {
-    citationberg::IndependentStyle::from_xml(&add_implied_name_elements(style_xml))
-        .map_err(|e| IbidError::CslParse(format!("{:?}", e)))
+/// How many parsed styles to keep. A page renders with one style at a time; a few more
+/// cover switching between styles in a preview.
+const STYLE_CACHE_SIZE: usize = 4;
+
+thread_local! {
+    /// Recently parsed styles, keyed on their XML, most recent last. The engine is handed the
+    /// style's XML on every render, and parsing it took longer than the render itself.
+    static STYLE_CACHE: std::cell::RefCell<Vec<(String, Rc<citationberg::IndependentStyle>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn parse_style(style_xml: &str) -> Result<Rc<citationberg::IndependentStyle>> {
+    let cached = STYLE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pos = cache.iter().position(|(xml, _)| xml == style_xml)?;
+        let hit = cache.remove(pos);
+        let style = hit.1.clone();
+        cache.push(hit);
+        Some(style)
+    });
+    if let Some(style) = cached {
+        return Ok(style);
+    }
+    let style = Rc::new(
+        citationberg::IndependentStyle::from_xml(&add_implied_name_elements(style_xml))
+            .map_err(|e| IbidError::CslParse(format!("{:?}", e)))?,
+    );
+    STYLE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= STYLE_CACHE_SIZE {
+            cache.remove(0);
+        }
+        cache.push((style_xml.to_string(), style.clone()));
+    });
+    Ok(style)
 }
 
 /// `<names variable="editor"><label prefix=", "/></names>` has no `<name>`, so the label

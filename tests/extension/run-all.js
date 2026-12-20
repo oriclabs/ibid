@@ -4,14 +4,18 @@
 console.log('\n\x1b[1mIbid — Extension JS Tests\x1b[0m');
 console.log('='.repeat(40));
 
-require('./test-extractor');
+const extractor = require('./test-extractor');
 require('./test-popup-logic');
-require('./test-resolver');
+const resolver = require('./test-resolver');
 require('./test-validation');
 require('./test-fallback-parsers');
 require('./test-phase4');
 const itemUtils = require('./test-item-utils');
 
 const { summary } = require('./test-runner');
-// Some tests are async; wait for them before reporting
-Promise.resolve(itemUtils.asyncDone).then(summary);
+// Some tests are async; run them one file at a time (they swap globals), then report
+(async () => {
+  await itemUtils.asyncDone;
+  await extractor.runAsync();
+  await resolver.runAsync();
+})().then(summary, (err) => { console.error(err); process.exit(1); });

@@ -134,20 +134,41 @@ pub fn parse_medline(input: &str) -> ParseResult {
 }
 
 fn parse_medline_author(name: &str) -> Name {
-    // MEDLINE format: "LastName Initials" e.g., "Smith JA"
-    let parts: Vec<&str> = name.trim().split_whitespace().collect();
-    if parts.len() >= 2 {
-        let family = parts[0].to_string();
-        let initials = parts[1..].join(" ");
-        // Add dots between initials: "JA" -> "J. A."
-        let given = initials.chars()
-            .map(|c| format!("{}.", c))
-            .collect::<Vec<_>>()
-            .join(" ");
-        Name { family: Some(family), given: Some(given), ..Default::default() }
-    } else {
-        Name { literal: Some(name.trim().to_string()), ..Default::default() }
+    // MEDLINE format: "LastName Initials", e.g. "Smith JA", "de Azevedo WF", "van der Berg J".
+    // The last token is the initials; everything before it is the family name.
+    let mut parts: Vec<&str> = name.split_whitespace().collect();
+    // "Kennedy JF Jr", "Smith J III": a suffix after the initials
+    let suffix = match parts.as_slice() {
+        [_, .., initials, last]
+            if looks_like_initials(initials)
+                && matches!(*last, "Jr" | "Sr" | "Jr." | "Sr." | "2nd" | "3rd" | "4th" | "II" | "III" | "IV") =>
+        {
+            let s = last.to_string();
+            parts.pop();
+            Some(s)
+        }
+        _ => None,
+    };
+    match parts.as_slice() {
+        [family @ .., initials] if !family.is_empty() && looks_like_initials(initials) => {
+            // Add dots between initials: "JA" -> "J. A."
+            let given = initials.chars()
+                .filter(|c| c.is_alphabetic())
+                .map(|c| format!("{}.", c))
+                .collect::<Vec<_>>()
+                .join(" ");
+            Name { family: Some(family.join(" ")), given: Some(given), suffix, ..Default::default() }
+        }
+        // No initials to split off ("Aristotle", "World Health Organization"): keep it whole
+        _ => Name { literal: Some(name.trim().to_string()), ..Default::default() },
     }
+}
+
+/// "JA", "W", "J-P": a few capital letters (hyphens allowed), as MEDLINE writes initials
+fn looks_like_initials(token: &str) -> bool {
+    let letters = token.chars().filter(|c| *c != '-').count();
+    (1..=4).contains(&letters)
+        && token.chars().all(|c| c == '-' || c.is_uppercase())
 }
 
 fn parse_month_abbr(s: &str) -> Option<i32> {

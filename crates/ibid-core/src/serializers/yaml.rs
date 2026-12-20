@@ -14,25 +14,42 @@ pub fn serialize_yaml(items: &[CslItem]) -> String {
         }
 
         if let Some(ref authors) = item.author {
-            out.push_str("    author:\n");
-            for a in authors {
-                if let Some(ref lit) = a.literal {
-                    out.push_str(&format!("      - literal: \"{}\"\n", yaml_escape(lit)));
-                } else {
-                    out.push_str("      - ");
-                    if let Some(ref f) = a.family { out.push_str(&format!("family: \"{}\"", yaml_escape(f))); }
-                    if let Some(ref g) = a.given { out.push_str(&format!(", given: \"{}\"", yaml_escape(g))); }
-                    out.push('\n');
+            if !authors.is_empty() {
+                out.push_str("    author:\n");
+                for a in authors {
+                    // One key per line, the first after the dash and the rest under it
+                    let keys: Vec<(&str, &str)> = [
+                        ("literal", a.literal.as_deref()),
+                        ("family", a.family.as_deref()),
+                        ("given", a.given.as_deref()),
+                        ("non-dropping-particle", a.non_dropping_particle.as_deref()),
+                        ("dropping-particle", a.dropping_particle.as_deref()),
+                        ("suffix", a.suffix.as_deref()),
+                    ]
+                    .into_iter()
+                    .filter_map(|(k, v)| v.map(|v| (k, v)))
+                    .collect();
+                    // A literal name stands alone
+                    let keys: Vec<(&str, &str)> = if a.literal.is_some() { keys.into_iter().take(1).collect() } else { keys };
+                    if keys.is_empty() {
+                        out.push_str("      - {}\n");
+                        continue;
+                    }
+                    for (i, (k, v)) in keys.iter().enumerate() {
+                        let lead = if i == 0 { "      - " } else { "        " };
+                        out.push_str(&format!("{}{}: \"{}\"\n", lead, k, yaml_escape(v)));
+                    }
                 }
             }
         }
 
         if let Some(ref issued) = item.issued {
-            if let Some(ref parts) = issued.date_parts {
-                if let Some(first) = parts.first() {
-                    let date_str = first.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("-");
-                    out.push_str(&format!("    issued: \"{}\"\n", date_str));
-                }
+            let first = issued.date_parts.as_ref().and_then(|p| p.first()).filter(|p| !p.is_empty());
+            if let Some(first) = first {
+                let date_str = first.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("-");
+                out.push_str(&format!("    issued: \"{}\"\n", date_str));
+            } else if let Some(ref lit) = issued.literal {
+                out.push_str(&format!("    issued: \"{}\"\n", yaml_escape(lit)));
             }
         }
 

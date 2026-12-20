@@ -1,4 +1,4 @@
-use crate::types::{CslItem, ItemType, Name, StringOrNumber};
+use crate::types::{CslItem, ItemType, Name};
 
 /// Options for BibTeX serialization
 #[derive(Debug, Clone)]
@@ -344,6 +344,7 @@ fn month_to_bibtex(month: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::StringOrNumber;
     use crate::types::DateVariable;
 
     #[test]

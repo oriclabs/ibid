@@ -2,7 +2,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::csl::hayagriva_renderer;
 use crate::csl::locale::Locale;
-use crate::csl::renderer::{OutputFormat, Renderer};
+use crate::csl::renderer::OutputFormat;
 use crate::csl::style::Style;
 use crate::types::CslItem;
 

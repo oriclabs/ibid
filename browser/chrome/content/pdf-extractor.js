@@ -97,20 +97,29 @@ if (!window.__ibidPdfExtractorLoaded) {
       const xmpEnd = xmpChunk.indexOf('</x:xmpmeta>');
       if (xmpStart > -1 && xmpEnd > xmpStart) {
         const xmp = xmpChunk.substring(xmpStart, xmpEnd + 13);
-        const xmpTag = (tag) => {
-          const m = xmp.match(new RegExp(`<${tag}[^>]*>([^<]+)</${tag}>`, 'i'));
-          return m ? m[1].trim() : null;
+        // The values of one property. dc:title, dc:creator and dc:description hold a list
+        // (<rdf:Alt>, <rdf:Seq> or <rdf:Bag> of <rdf:li>); prism:doi and the like hold plain
+        // text. Only the <rdf:li> inside this property count, never those of another one.
+        const xmpValues = (tag) => {
+          const values = [];
+          const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'gi');
+          for (const [, inner] of xmp.matchAll(re)) {
+            const items = [...inner.matchAll(/<rdf:li(\s[^>]*)?>([\s\S]*?)<\/rdf:li>/gi)];
+            if (items.length) {
+              // A language alternative lists the default language first
+              items.sort((a, b) => /xml:lang=["']x-default["']/i.test(b[1] || '') - /xml:lang=["']x-default["']/i.test(a[1] || ''));
+              for (const item of items) values.push(xmlText(item[2]));
+            } else {
+              values.push(xmlText(inner));
+            }
+          }
+          return values.filter(Boolean);
         };
-        const xmpAll = (tag) => {
-          const re = new RegExp(`<${tag}[^>]*>([^<]+)</${tag}>`, 'gi');
-          const results = []; let m;
-          while ((m = re.exec(xmp))) results.push(m[1].trim());
-          return results;
-        };
+        const xmpTag = (tag) => xmpValues(tag)[0] || null;
         // dc:title, dc:creator, dc:description, dc:date, prism:doi, prism:publicationName
-        if (!info.Title) info.Title = xmpTag('dc:title') || xmpTag('rdf:li');
+        if (!info.Title) info.Title = xmpTag('dc:title');
         if (!info.Author) {
-          const creators = xmpAll('dc:creator') .length ? xmpAll('dc:creator') : xmpAll('rdf:li');
+          const creators = xmpValues('dc:creator');
           if (creators.length) info.Author = creators.join('; ');
         }
         if (!info.Subject) info.Subject = xmpTag('dc:description');
@@ -134,14 +143,15 @@ if (!window.__ibidPdfExtractorLoaded) {
       // Search first 32KB for DOI, ISBN patterns
       const textChunk = new TextDecoder('latin1').decode(bytes.slice(0, 32768));
 
-      // DOI
-      const doiMatch = textChunk.match(/10\.\d{4,}\/[^\s)<>\]"]{3,80}/);
+      // DOI, unless the XMP already gave one: the first DOI-like text in the file can as
+      // easily be a cited work's
+      const doiMatch = info.DOI ? null : textChunk.match(/10\.\d{4,}\/[^\s)<>\]"]{3,80}/);
       if (doiMatch) {
         info.DOI = doiMatch[0].replace(/[.,;:)\]}>]+$/, '');
       }
 
-      // ISBN-13 (978/979 prefix)
-      const isbn13Match = textChunk.match(/(?:ISBN[\s:-]*1?3?[\s:-]*)?(97[89][\s-]?\d[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d)/i);
+      // ISBN-13 (978/979 prefix), unless the XMP already gave one
+      const isbn13Match = info.ISBN ? null : textChunk.match(/(?:ISBN[\s:-]*1?3?[\s:-]*)?(97[89][\s-]?\d[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d)/i);
       if (isbn13Match) {
         info.ISBN = isbn13Match[1].replace(/[\s-]/g, '');
       }
@@ -155,6 +165,18 @@ if (!window.__ibidPdfExtractorLoaded) {
       }
 
       return info;
+    }
+
+    /** Text of an XML fragment: tags removed, entities decoded, spaces collapsed. */
+    function xmlText(s) {
+      return String(s || '')
+        .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+        .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+        .replace(/&(lt|gt|quot|apos|amp);/g, (_, e) => ({ lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' })[e])
+        .replace(/\s+/g, ' ')
+        .trim();
     }
 
     function cleanPdfString(s) {

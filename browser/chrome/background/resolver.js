@@ -134,8 +134,11 @@ export async function resolveDoiByContentNegotiation(doi) {
   if (!/json/i.test(res.headers.get('content-type') || '')) return null;
   const item = await res.json();
   if (!item || typeof item !== 'object' || !item.title) return null;
-  const one = (v) => (Array.isArray(v) ? v[0] : v) || null;
-  const text = (v) => (v == null ? null : String(one(v)));
+  // A field can be a string, a number (volume, issue) or a list of either. Empty values
+  // ("", [], [""]) are missing, not the text "null"; 0 is a real value.
+  const present = (x) => (typeof x === 'string' ? x.trim() !== '' : typeof x === 'number' && Number.isFinite(x));
+  const one = (v) => (Array.isArray(v) ? v.find(present) : v);
+  const text = (v) => { const x = one(v); return present(x) ? String(x).trim() : null; };
   const names = (list) => (Array.isArray(list) ? list : [])
     .map((a) => (a?.family || a?.given ? { family: a.family || null, given: a.given || null }
       : a?.literal || a?.name ? { literal: a.literal || a.name } : null))
@@ -697,10 +700,42 @@ export async function resolveByTitle(title, { strict = false } = {}) {
   };
 }
 
-function titleSimilarity(a, b) {
-  // Simple word overlap ratio
-  const wa = new Set(a.toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/));
-  const wb = new Set(b.toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/));
+// Scripts written without spaces between words. Their text is compared as pairs of
+// characters, because one run of them is a whole phrase, not a word.
+const UNSPACED_CHAR = '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}\\u30FC]';
+const UNSPACED_SCRIPT = new RegExp(`${UNSPACED_CHAR}+`, 'gu');
+// Punctuation next to such text separates phrases there (：、。), so it counts as a space
+const UNSPACED_PUNCTUATION = new RegExp(`(?<=${UNSPACED_CHAR})[^\\p{L}\\p{M}\\p{N}\\s]+|[^\\p{L}\\p{M}\\p{N}\\s]+(?=${UNSPACED_CHAR})`, 'gu');
+
+/** The words of a title (and character pairs for unspaced scripts), for comparing titles. */
+function titleTokens(title) {
+  const folded = String(title || '')
+    .normalize('NFKD')                         // full-width forms, ligatures; splits off accents
+    .replace(/(?<=\p{Script=Latin})\p{M}+/gu, '') // é → e, ü → u (Latin letters only)
+    .normalize('NFC')                          // put other scripts back together (Hangul, kana)
+    .toLowerCase()
+    .replace(UNSPACED_PUNCTUATION, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, '');   // other punctuation goes, as before ("don't" → "dont")
+  const tokens = new Set();
+  for (const word of folded.split(/\s+/)) {
+    if (!word) continue;
+    // Spaced text stays whole words; each unspaced run becomes overlapping pairs
+    const rest = word.replace(UNSPACED_SCRIPT, (run) => {
+      const chars = [...run];
+      if (chars.length === 1) tokens.add(run);
+      for (let i = 0; i < chars.length - 1; i++) tokens.add(chars[i] + chars[i + 1]);
+      return ' ';
+    });
+    for (const part of rest.split(' ')) if (part) tokens.add(part);
+  }
+  return tokens;
+}
+
+/** Share of tokens two titles have in common (0–1). A title with nothing to compare scores 0. */
+export function titleSimilarity(a, b) {
+  const wa = titleTokens(a);
+  const wb = titleTokens(b);
+  if (!wa.size || !wb.size) return 0;
   let overlap = 0;
   for (const w of wa) if (wb.has(w)) overlap++;
   return overlap / Math.max(wa.size, wb.size);

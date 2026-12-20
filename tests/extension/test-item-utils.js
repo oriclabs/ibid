@@ -669,6 +669,103 @@ describe('Dates', () => {
   });
 });
 
+// Review fixes (December 2026): matching, references, dates and backups
+describe('Different works are never treated as one', () => {
+  const chA = { id: 'a', type: 'chapter', title: 'Methods in field ecology today', ISBN: '9780306406157', DOI: '10.1/ch1', 'container-title': 'Field Ecology' };
+  it('another chapter of the same book is not the saved chapter', () => {
+    const chB = { type: 'chapter', title: 'A different chapter title here', ISBN: '9780306406157', DOI: '10.1/ch2' };
+    assertEqual(u.findSavedMatch(chB, [chA]), -1);
+    assertEqual(u.findSavedMatch({ type: 'chapter', ISBN: '9780306406157' }, [chA], { loose: true }), -1);
+  });
+  it('a book still matches the saved book by ISBN, unless the DOIs differ', () => {
+    const book = { id: 'b', type: 'book', title: 'Field Ecology', ISBN: '978-0-306-40615-7' };
+    assertEqual(u.findSavedMatch({ type: 'book', ISBN: '9780306406157' }, [chA, book]), 1);
+    assertEqual(u.findSavedMatch({ type: 'book', ISBN: '9780306406157', DOI: '10.9/x' }, [{ ...book, DOI: '10.9/y' }]), -1);
+  });
+  it('an import with the same title but a different DOI is not a duplicate', () => {
+    const saved = { type: 'article-journal', title: 'First research paper', DOI: '10.1/one' };
+    assertEqual(u.findDuplicate({ type: 'article-journal', title: 'First research paper', DOI: '10.1/two' }, [saved]), null);
+    assertEqual(u.findDuplicate({ type: 'article-journal', title: 'First research paper' }, [saved]), saved);
+  });
+  it('chapters with the same title in different books are not duplicates', () => {
+    const intro = { type: 'chapter', title: 'Introduction to the volume', 'container-title': 'Book One' };
+    assertEqual(u.findDuplicate({ type: 'chapter', title: 'Introduction to the volume', 'container-title': 'Book Two' }, [intro]), null);
+    assertEqual(u.findDuplicate({ type: 'chapter', title: 'Introduction to the volume', 'container-title': 'Book One' }, [intro]), intro);
+  });
+});
+
+describe('A reference only acts on the entry the user picked', () => {
+  it('returns -1 when the entry changed or another took its place', () => {
+    const a = { id: 'same', title: 'A' };
+    const b = { id: 'same', title: 'B' };
+    const ref = u.citationRefs([a, b])[0];
+    assertEqual(u.indexOfRef([a, b], ref, a), 0);
+    assertEqual(u.indexOfRef([b], ref, a), -1); // A was deleted elsewhere: B is not deleted instead
+    assertEqual(u.indexOfRef([{ ...a, title: 'A2' }, b], ref, a), -1);
+    assertEqual(u.indexOfRef([b], ref), 0); // without an expected entry: position only, as before
+  });
+});
+
+describe('Edit form dates', () => {
+  it('keeps a date with no year as written, instead of dropping it', () => {
+    const item = { id: 'x', title: 'T', issued: { 'date-parts': [[2024]] } };
+    const initial = u.editFormValues(item);
+    const { item: out, changed } = u.applyEditForm(item, initial, { ...initial, date: 'in press' });
+    assert(changed.includes('date'));
+    assertEqual(JSON.stringify(out.issued), JSON.stringify({ literal: 'in press' }));
+    assertEqual(u.editFormValues(out).date, 'in press');
+  });
+});
+
+function failingStorage(initial, failOn) {
+  const store = fakeStorage(initial);
+  const set = store.local.set;
+  store.local.set = async (values) => {
+    if (failOn(values)) throw new Error('QUOTA_BYTES quota exceeded');
+    return set(values);
+  };
+  return store;
+}
+
+async function withStore(store, fn) {
+  const previous = globalThis.chrome;
+  globalThis.chrome = { storage: { local: store.local } };
+  try { await fn(store); } finally { globalThis.chrome = previous; }
+}
+
+describe('Backups before destructive changes', () => {
+  itAsync('a library with projects and tags but no citations is still backed up', () => withStorage({
+    citations: [], projects: [{ id: 'p', name: 'Thesis' }], tags: [{ name: 'to-read' }],
+  }, async (store) => {
+    assertEqual(await u.takeSnapshot('test'), true);
+    const snap = store.data().librarySnapshots[0];
+    assertEqual(snap.projects[0].name, 'Thesis');
+    assertEqual(snap.tags[0].name, 'to-read');
+  }));
+  itAsync('nothing to keep counts as safe, without writing a backup', () => withStorage({ citations: [] }, async (store) => {
+    assertEqual(await u.takeSnapshot('test'), true);
+    assertEqual(store.data().librarySnapshots, undefined);
+  }));
+  itAsync('a failed backup stops a change that asked for one', () => withStore(
+    failingStorage({ citations: [{ id: 'a' }] }, (v) => 'librarySnapshots' in v),
+    async (store) => {
+      assertEqual(await u.takeSnapshot('test'), false);
+      let error = null;
+      try { await u.updateCitations(() => [], { snapshotReason: 'Before deleting 1 citation' }); } catch (err) { error = err; }
+      assert(error && /nothing was changed/.test(error.message), 'should refuse');
+      assertEqual(store.data().citations.length, 1);
+    }));
+  itAsync('putting a backup back stops if the current library cannot be backed up', () => withStore(
+    failingStorage({ citations: [{ id: 'now' }], librarySnapshots: [{ at: 't1', reason: 'r', citations: [{ id: 'old' }], projects: [], tags: [] }] },
+      (v) => 'librarySnapshots' in v),
+    async (store) => {
+      let error = null;
+      try { await u.restoreSnapshot('t1'); } catch (err) { error = err; }
+      assert(error, 'should refuse');
+      assertEqual(store.data().citations[0].id, 'now');
+    }));
+});
+
 // Run the async tests in order, then report through the shared runner
 module.exports.asyncDone = (async () => {
   for (const [name, fn] of asyncTests) {

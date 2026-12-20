@@ -64,9 +64,19 @@ const wasmInit = initWasm();
 // Editions that ship as their own file but aren't in the style list
 const EXTRA_STYLE_FILES = { 'mla8': 'styles/csl/mla8.csl' };
 
+/** The character for a numeric HTML entity, or the entity as written when it names none. */
+function codePoint(n, original) {
+  return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : original;
+}
+
 async function loadStyleXml(styleId) {
   // Resolve legacy style IDs saved by earlier versions
   styleId = globalThis.IbidUtils.canonicalStyleId(styleId);
+  // A style name is one path segment of the CSL repository; anything else (such as "../")
+  // could point the fetch at another repository.
+  if (!/^[a-z0-9._-]+$/i.test(String(styleId)) || String(styleId).includes('..')) {
+    throw new Error(`Unknown style: ${styleId}`);
+  }
 
   if (styleCache[styleId]) return styleCache[styleId];
 
@@ -618,6 +628,7 @@ async function handleMessage(message) {
     const { text, format } = message;
 
     // Try WASM first
+    let engineError = null;
     if (wasmReady) {
       try {
         let resultJson;
@@ -643,6 +654,7 @@ async function handleMessage(message) {
         return JSON.parse(resultJson);
       } catch (err) {
         // WASM parse failed — try JS fallback
+        engineError = err;
         console.warn('[Ibid] WASM parse failed, trying JS fallback:', err);
       }
     }
@@ -653,7 +665,13 @@ async function handleMessage(message) {
       if (format === 'ris') return fallback.parseRis(text);
       if (format === 'csl-json' || format === 'json') return fallback.parseCslJson(text);
       // Auto-detect for JS fallback
-      return fallback.autoDetectAndParse(text);
+      const result = fallback.autoDetectAndParse(text);
+      // CSV, TSV, EndNote XML and MEDLINE have no fallback: when the engine couldn't read the
+      // file, say that, rather than suggesting a reload that won't help.
+      if (engineError && !result?.count && (result?.errors || []).some((e) => /requires the WASM engine/.test(e))) {
+        return { entries: [], count: 0, errors: [`This file could not be read: ${engineError.message || engineError}. Check that it is a complete export from your reference manager.`] };
+      }
+      return result;
     } catch (err) {
       return { error: `Parse failed: ${err.message}` };
     }
@@ -664,7 +682,19 @@ async function handleMessage(message) {
 
     // Formats that don't need WASM
     if (format === 'csl-json' || format === 'json') {
-      return { data: JSON.stringify(items, null, 2), filename: 'bibliography.json', mime: 'application/json' };
+      // A bibliography file is for sharing: Ibid's own fields (notes, quotes, the page it was
+      // saved from, projects, tags, stars) start with "_" and stay out of it, and so does the
+      // abstract unless it was asked for. Settings > Backup keeps everything.
+      const shared = (items || []).map((item) => {
+        const out = {};
+        for (const [key, value] of Object.entries(item || {})) {
+          if (key.startsWith('_')) continue;
+          if (key === 'abstract' && !options?.includeAbstract) continue;
+          out[key] = value;
+        }
+        return out;
+      });
+      return { data: JSON.stringify(shared, null, 2), filename: 'bibliography.json', mime: 'application/json' };
     }
 
     // A formatted bibliography: the engine sorts and numbers it the way the style says
@@ -788,14 +818,14 @@ async function handleMessage(message) {
           }
         } catch { /* fall back to the publisher's page */ }
 
-        const res = await fetch(message.url, { redirect: 'follow' });
+        const res = await fetch(message.url, { redirect: 'follow', signal: AbortSignal.timeout(12000) });
         if (!res.ok) return { error: `Fetch failed: ${res.status}` };
         const html = await res.text();
 
         // <meta> tags in any attribute order and quoting, with entities decoded
         const decode = (v) => v
-          .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-          .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+          .replace(/&#x([0-9a-f]+);/gi, (m, h) => codePoint(parseInt(h, 16), m))
+          .replace(/&#(\d+);/g, (m, d) => codePoint(Number(d), m))
           .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
         const tags = [];
         for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {

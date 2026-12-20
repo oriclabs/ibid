@@ -83,7 +83,9 @@ let globalStyle = 'apa7';
 let projects = [];
 let intextMode = 'parenthetical';
 let currentProjectId = 'default';
-let existingCitationId = null; // set when page already in library
+// The saved entry this page matches: { ref, entry } as it was when matched, or null.
+// Update only acts on that entry while it is still saved unchanged (see addToProject).
+let existingMatch = null;
 let noDateActive = false; // the "n.d." button is on
 
 // Menus say whether they are open, close with Escape, and move with the arrow keys
@@ -127,7 +129,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#btn-rescan').addEventListener('click', rescanPage);
   $('#btn-view-in-library')?.addEventListener('click', () => openSidePanel());
   $('#btn-update-existing')?.addEventListener('click', () => {
-    if (existingCitationId) addToProject({ update: true });
+    if (existingMatch) addToProject({ update: true });
+  });
+  // A different identifier can mean a different saved entry (or none): match again
+  $('#field-doi')?.addEventListener('change', () => {
+    const id = IbidUtils.classifyIdentifier($('#field-doi').value);
+    checkIfInLibrary({
+      ...currentMetadata,
+      DOI: id.kind === 'doi' ? id.value : undefined,
+      ISBN: id.kind === 'isbn' ? id.value : undefined,
+    });
   });
   // Tags toggle — icon button toggles input row + highlight
   const TAG_OFF = 'px-1.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-saffron-500 hover:border-saffron-300 transition-colors';
@@ -470,7 +481,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             icon: '📄',
             title: 'PDF Detected',
             message: doi
-              ? `DOI found: <code class="text-[11px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${doi}</code>`
+              ? `DOI found: <code class="text-[11px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${IbidUtils.escapeHtml(doi)}</code>`
               : `No DOI in URL. Scan the PDF to extract metadata, or enter details manually.`,
             buttons: pdfButtons,
           });
@@ -604,8 +615,14 @@ function setNoDate(active) {
   precision.disabled = noDateActive;
   precision.classList.toggle('opacity-40', noDateActive);
   btn.setAttribute('aria-pressed', String(noDateActive));
-  for (const c of ['bg-saffron-500', 'text-white', 'border-saffron-500']) btn.classList.toggle(c, noDateActive);
-  for (const c of ['text-zinc-500', 'dark:text-zinc-400', 'bg-zinc-50', 'dark:bg-zinc-800']) btn.classList.toggle(c, !noDateActive);
+  // Pressed: dark text on saffron (7.8:1), and no hover colours that would lower it
+  for (const c of ['bg-saffron-500', 'text-zinc-900', 'border-saffron-500']) btn.classList.toggle(c, noDateActive);
+  for (const c of ['text-zinc-500', 'dark:text-zinc-400', 'bg-zinc-50', 'dark:bg-zinc-800',
+    'hover:text-saffron-700', 'hover:bg-saffron-50', 'dark:hover:bg-saffron-900/20']) btn.classList.toggle(c, !noDateActive);
+  // No date is a choice, so the date stops being marked as required
+  const dateDot = document.querySelector('label[for="field-date"] .req-dot');
+  if (noDateActive) dateDot?.classList.add('hidden');
+  else if (typeof updateFieldRelevance === 'function' && $('#source-type')) updateFieldRelevance();
   if (noDateActive) {
     dateInput.value = '';
     setDateHint('info', 'No date — citation will show "n.d."');
@@ -903,7 +920,7 @@ async function enhanceMetadata() {
 
     if (resolved.type) {
       const typeSelect = $('#source-type');
-      const option = typeSelect.querySelector(`option[value="${resolved.type}"]`);
+      const option = typeSelect.querySelector(`option[value="${CSS.escape(String(resolved.type))}"]`);
       if (option) {
         typeSelect.value = resolved.type;
         filled.push('type');
@@ -1170,7 +1187,7 @@ function applyResolved(resolved, source, { fillEmptyOnly = false } = {}) {
     }
   }
   if (resolved.type && (!fillEmptyOnly || $('#source-type').value === 'webpage')) {
-    const opt = $('#source-type').querySelector(`option[value="${IbidUtils.normalizeType(resolved.type)}"]`);
+    const opt = $('#source-type').querySelector(`option[value="${CSS.escape(String(IbidUtils.normalizeType(resolved.type)))}"]`);
     if (opt) $('#source-type').value = opt.value;
   }
 
@@ -1283,43 +1300,50 @@ async function addToProject({ update = false } = {}) {
   let { citations = [] } = await chrome.storage.local.get(['citations']);
 
   if (update) {
-    const idx = citations.findIndex(c => c.id === existingCitationId);
+    const target = existingMatch;
+    const gone = 'The saved citation changed or was removed since this popup opened, so nothing was updated. Open the popup again to see it.';
+    const idx = target ? IbidUtils.indexOfRef(citations, target.ref, target.entry) : -1;
     if (idx < 0) {
-      showEnhanceResult('error', 'The saved citation was not found. It may have been deleted.');
+      showEnhanceResult('error', gone);
       return;
     }
-    const merged = IbidUtils.mergeIntoExisting(citations[idx], item, { projectId });
-    const changes = IbidUtils.describeChanges(citations[idx], merged);
+    const saved = citations[idx];
+    const merged = IbidUtils.mergeIntoExisting(saved, item, { projectId });
+    const changes = IbidUtils.describeChanges(saved, merged);
     if (changes.length === 0) {
       showEnhanceResult('info', 'The saved citation already matches these details.');
       return;
     }
-    const proceed = await ibidConfirm(
-      'Update saved citation?',
-      `These saved details will be replaced with the ones shown here: ${changes.join(', ')}.`,
-      { confirmText: 'Update' }
-    );
+    // Name the saved entry, and say plainly when its identity (DOI, ISBN, title) would change
+    const savedTitle = String(saved.title || 'Untitled');
+    const newDoi = item.DOI && saved.DOI && String(item.DOI).toLowerCase() !== String(saved.DOI).toLowerCase();
+    const identity = ['DOI', 'ISBN', 'PMID', 'Title'].filter((label) => changes.includes(label));
+    let message = `Saved citation: "${savedTitle}". These saved details will be replaced with the ones shown here: ${changes.join(', ')}.`;
+    if (newDoi) message += ` Its DOI changes from ${saved.DOI} to ${item.DOI}: only continue if the saved one has the wrong DOI. To keep both, use Add instead.`;
+    const proceed = await ibidConfirm('Update saved citation?', message, { confirmText: 'Update', danger: Boolean(newDoi) });
     if (!proceed) return;
     // The library is read again: it may have changed while the dialog was open
     let found = false;
     try {
       await IbidUtils.updateCitations((list) => {
-        const latest = list.findIndex(c => c.id === existingCitationId);
+        const latest = IbidUtils.indexOfRef(list, target.ref, target.entry);
         if (latest < 0) return null;
         found = true;
         list[latest] = IbidUtils.mergeIntoExisting(list[latest], item, { projectId });
         return list;
-      });
+      }, identity.length ? { snapshotReason: `Before updating "${savedTitle.slice(0, 60)}" from the popup` } : {});
     } catch (err) {
       showEnhanceResult('error', err.message);
       return;
     }
     if (!found) {
-      showEnhanceResult('error', 'The saved citation was not found. It may have been deleted.');
+      showEnhanceResult('error', gone);
       return;
     }
     flashButton('#btn-add-project', 'Updated!', true);
     cacheCurrentFields();
+    // Match the updated entry, so a second Update acts on its new version
+    checkIfInLibrary({ ...currentMetadata, DOI: item.DOI, ISBN: item.ISBN, type: item.type });
     return;
   }
 
@@ -2169,7 +2193,7 @@ async function rescanPage() {
       showActionCard({
         icon: '📄',
         title: 'Rescan PDF',
-        message: doi ? `DOI: <code class="text-[11px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${doi}</code>` : 'Choose how to extract metadata.',
+        message: doi ? `DOI: <code class="text-[11px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${IbidUtils.escapeHtml(doi)}</code>` : 'Choose how to extract metadata.',
         buttons: pdfButtons,
       });
       return;
@@ -2239,7 +2263,7 @@ async function rescanPage() {
 // Cache current field values for this tab (survives popup close/reopen)
 // Check if current page's citation already exists in library
 async function checkIfInLibrary(meta) {
-  existingCitationId = null;
+  existingMatch = null;
   const badge = $('#in-library-badge');
   const addBtn = $('#btn-add-project');
   const addLabel = $('#add-label');
@@ -2247,11 +2271,12 @@ async function checkIfInLibrary(meta) {
 
   try {
     const { citations = [] } = await chrome.storage.local.get(['citations']);
-    const pageItem = { DOI: meta?.DOI, ISBN: meta?.ISBN, URL: meta?.URL, _sourceUrl: meta?.URL };
-    const match = citations[IbidUtils.findSavedMatch(pageItem, citations, { loose: true })];
+    const pageItem = { DOI: meta?.DOI, ISBN: meta?.ISBN, URL: meta?.URL, _sourceUrl: meta?.URL, type: meta?.type };
+    const matchIdx = IbidUtils.findSavedMatch(pageItem, citations, { loose: true });
+    const match = citations[matchIdx];
 
     if (match) {
-      existingCitationId = match.id;
+      existingMatch = { ref: IbidUtils.citationRefs(citations)[matchIdx], entry: match };
       if (badge) badge.classList.remove('hidden');
       // Show which project it's in
       const projectLabel = $('#in-library-project');
@@ -2266,7 +2291,7 @@ async function checkIfInLibrary(meta) {
       if (addLabel) setButtonLabel(addLabel, 'Add');
       if (addIcon) addIcon.innerHTML = '<path d="M12 5v14M5 12h14"/>';
     } else {
-      existingCitationId = null;
+      existingMatch = null;
       if (badge) badge.classList.add('hidden');
       if (addLabel) setButtonLabel(addLabel, 'Add');
       if (addIcon) addIcon.innerHTML = '<path d="M12 5v14M5 12h14"/>';
@@ -2428,8 +2453,13 @@ async function createProject() {
     sortOrder: projects.length,
   };
 
-  projects.push(project);
-  await chrome.storage.local.set({ projects });
+  // Added to the latest list under the lock, so a project made in another window isn't lost
+  projects = await IbidUtils.withLibraryLock(async () => {
+    const { projects: latest = [] } = await chrome.storage.local.get('projects');
+    const next = [...(Array.isArray(latest) ? latest : []), { ...project, sortOrder: Array.isArray(latest) ? latest.length : 0 }];
+    await chrome.storage.local.set({ projects: next });
+    return next;
+  });
 
   // Select the new project
   currentProjectId = project.id;

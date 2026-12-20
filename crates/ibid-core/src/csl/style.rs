@@ -561,15 +561,12 @@ impl Style {
         let mut buf = Vec::new();
         let mut context_stack: Vec<String> = Vec::new();
         let mut current_macro_name: Option<String> = None;
-        let mut current_macro_elements: Vec<Element> = Vec::new();
         let mut info_text_target: Option<String> = None;
-        let mut current_text = String::new();
 
         // Element stacks for nested parsing
         let mut element_stack: Vec<Vec<Element>> = Vec::new();
         let mut in_citation_layout = false;
         let mut in_bibliography_layout = false;
-        let mut in_macro = false;
 
         // Stack to track pending NamesElement data from opening tags
         let mut names_stack: Vec<NamesElement> = Vec::new();
@@ -642,9 +639,7 @@ impl Style {
                         "macro" => {
                             if let Some(name) = attrs.get("name") {
                                 current_macro_name = Some(name.clone());
-                                current_macro_elements = Vec::new();
                                 element_stack.push(Vec::new());
-                                in_macro = true;
                             }
                         }
                         "citation" => {
@@ -871,7 +866,7 @@ impl Style {
                     }
                 }
                 Ok(Event::Text(ref e)) => {
-                    current_text = e.unescape().unwrap_or_default().to_string();
+                    let current_text = e.unescape().unwrap_or_default().to_string();
                     if let Some(ref target) = info_text_target {
                         match target.as_str() {
                             "title" => style.info.title = current_text.clone(),
@@ -901,7 +896,6 @@ impl Style {
                                     },
                                 );
                             }
-                            in_macro = false;
                         }
                         "layout" => {
                             let elements = element_stack.pop().unwrap_or_default();
@@ -992,8 +986,8 @@ impl Style {
                             context_stack.pop();
                         }
                         "date" => {
-                            let children = element_stack.pop().unwrap_or_default();
-                            let mut de = date_stack.pop().unwrap_or_default();
+                            let _children = element_stack.pop();
+                            let de = date_stack.pop().unwrap_or_default();
                             // Collect date-part children
                             // date-part elements are pushed as Element but we need DatePart structs
                             // They were NOT added to element_stack since parse_element_empty returns None

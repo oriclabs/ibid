@@ -89,24 +89,44 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
-      if (check.hasCitations) {
-        const { citations: current = [] } = await chrome.storage.local.get(['citations']);
+      // The library sections this file replaces: each is confirmed and backed up first,
+      // even when the file holds only one of them (a file with just projects replaces them).
+      const current = await chrome.storage.local.get(['citations', 'projects', 'tags']);
+      const count = (v) => (Array.isArray(v) ? v.length : 0);
+      const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+      const sections = [
+        ['citations', 'saved citation', 'saved citations'],
+        ['projects', 'project', 'projects'],
+        ['tags', 'tag', 'tags'],
+      ].filter(([key]) => key in data);
+      if (sections.length) {
+        const lines = sections.map(([key, one, many]) =>
+          `your ${plural(count(current[key]), one, many)} will be replaced by the ${count(data[key])} in this file`);
         const ok = await ibidConfirm(
           'Replace your library?',
-          `Your ${current.length} saved citation${current.length === 1 ? '' : 's'} will be replaced by the ${check.citationCount} in this backup. A copy of your current library is kept under Automatic backups.`,
+          `From this backup, ${lines.join('; ')}. A copy of your current library is kept under Automatic backups.`,
           { confirmText: 'Replace Library', danger: true }
         );
         if (!ok) return;
       }
 
-      // Everything in the file is restored (settings included), except automatic backups,
-      // which belong to this device and are kept as they are.
+      // Everything in the file is restored (settings included), except what belongs to this
+      // device: automatic backups, the scholarly-access choice and a kept damaged copy.
+      // Cached styles are only restored under a valid style name, so a file can't plant one
+      // under a name the extension would fetch from somewhere else.
       const restore = { ...data };
       delete restore.librarySnapshots;
-      delete restore.scholarlyAccessOptIn; // a choice made on this device, not part of a library
+      delete restore.scholarlyAccessOptIn;
+      delete restore.libraryDamagedCopy;
+      for (const key of Object.keys(restore)) {
+        if (key.startsWith('csl_cache_') && !(/^csl_cache_[a-z0-9._-]+$/i.test(key) && typeof restore[key] === 'string')) delete restore[key];
+      }
+      if ('defaultStyle' in restore && !(typeof restore.defaultStyle === 'string' && /^[a-z0-9._-]+$/i.test(restore.defaultStyle))) delete restore.defaultStyle;
       try {
         await IbidUtils.withLibraryLock(async () => {
-          if (check.hasCitations) await IbidUtils.takeSnapshot('Before restoring a backup file');
+          if (sections.length && !(await IbidUtils.takeSnapshot('Before restoring a backup file'))) {
+            throw new Error('a backup of your current library could not be saved first');
+          }
           await chrome.storage.local.set(restore);
         });
       } catch (err) {
@@ -152,13 +172,22 @@ document.addEventListener('DOMContentLoaded', () => {
       { confirmText: 'Clear all data', danger: true }
     );
     if (!ok) return;
-    await IbidUtils.withLibraryLock(async () => {
-      await IbidUtils.takeSnapshot('Before clearing all data');
-      const { librarySnapshots } = await chrome.storage.local.get('librarySnapshots');
-      await chrome.storage.local.clear();
-      // An empty list, not a missing one: a missing library is restored from the backups
-      await chrome.storage.local.set({ citations: [], ...(librarySnapshots ? { librarySnapshots } : {}) });
-    });
+    try {
+      await IbidUtils.withLibraryLock(async () => {
+        if (!(await IbidUtils.takeSnapshot('Before clearing all data'))) {
+          throw new Error('A backup of your library could not be saved first, so nothing was cleared.');
+        }
+        // The library becomes an empty list before anything else goes (a missing one would be
+        // restored from the backups), and the backups themselves are never removed here.
+        await chrome.storage.local.set({ citations: [] });
+        const all = await chrome.storage.local.get(null);
+        const drop = Object.keys(all).filter((key) => key !== 'citations' && key !== 'librarySnapshots');
+        if (drop.length) await chrome.storage.local.remove(drop);
+      });
+    } catch (err) {
+      await ibidAlert(err.message || String(err), 'error');
+      return;
+    }
     await loadSettings();
     await renderSnapshots();
     await ibidAlert('All data cleared. A copy of your library is under Automatic backups.', 'success');
@@ -229,7 +258,11 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // Storage usage
-  chrome.storage.local.getBytesInUse(null, (bytes) => {
+  // Firefox has no getBytesInUse for local storage: estimate from the stored data's size
+  const bytesInUse = chrome.storage.local.getBytesInUse
+    ? (done) => chrome.storage.local.getBytesInUse(null, done)
+    : (done) => chrome.storage.local.get(null).then((all) => done(new Blob([JSON.stringify(all)]).size));
+  bytesInUse((bytes) => {
     const el = $('#about-storage');
     if (el) {
       if (bytes < 1024) el.textContent = `${bytes} B`;

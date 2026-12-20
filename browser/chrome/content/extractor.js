@@ -710,9 +710,17 @@ window.__ibidExtractorLoaded = true;
   // Site-specific extractors
   // -------------------------------------------------------------------------
 
+  // www.amazon.com, smile.amazon.co.uk, amazon.de, amazon.com.au … (not aws.amazon.com)
+  const AMAZON_STORE_HOST = /^(?:(?:www|smile|m)\.)?amazon\.(?:com|ca|cn|de|es|fr|in|it|nl|pl|se|sg|ae|sa|eg|co\.uk|co\.jp|com\.au|com\.br|com\.mx|com\.tr|com\.be)$/;
+
   function extractSiteSpecific(meta) {
     const host = window.location.hostname.toLowerCase();
+    const path = window.location.pathname || '/';
     const url = window.location.href;
+    // A site section (host + path prefix), e.g. cambridge.org/core. The hostname alone never
+    // contains a '/', so these can't go in the host patterns below.
+    const onSection = (domain, prefix) => (host === domain || host.endsWith('.' + domain)) &&
+      (path === prefix || path.startsWith(prefix + '/'));
 
     // --- Type detection from known academic/book hosts (no content parsing) ---
     const academicHosts = [
@@ -725,7 +733,8 @@ window.__ibidExtractorLoaded = true;
     }
     if (host.includes('ssrn.com') && meta.type === 'webpage') meta.type = 'report';
     if (host.includes('arxiv.org') && meta.type === 'webpage') meta.type = 'article';
-    if (host.includes('amazon.') && meta.type === 'webpage') meta.type = 'book';
+    // Amazon's shops only: aws.amazon.com, docs.aws.amazon.com and the like are not books
+    if (AMAZON_STORE_HOST.test(host) && meta.type === 'webpage') meta.type = 'book';
     if ((host.includes('openlibrary.org') || host.includes('isbnsearch.org') ||
          host.includes('worldcat.org') || host.includes('goodreads.com') ||
          host.includes('books.google')) && meta.type === 'webpage') {
@@ -735,8 +744,8 @@ window.__ibidExtractorLoaded = true;
     // Generic academic journal hosting patterns — auto-detect as journal article
     // Covers: ASM journals, ACS pubs, Oxford Academic, Cambridge UP, SAGE, BMJ, Frontiers, MDPI, etc.
     if (meta.type === 'webpage') {
-      const journalHostPattern = /\b(journals\.|journal\.|asm\.org|acs\.org|pubs\.acs|academic\.oup|cambridge\.org\/core|sagepub\.com|bmj\.com|frontiersin\.org|mdpi\.com|plos\.org|biomedcentral\.com|nature\.com|cell\.com|thelancet\.com|nejm\.org|annualreviews\.org|karger\.com|degruyter\.com|emerald\.com|ingentaconnect|muse\.jhu\.edu|projecteuclid|iopscience\.iop|royalsocietypublishing|pnas\.org|science\.org|aaas\.org)\b/;
-      if (journalHostPattern.test(host)) {
+      const journalHostPattern = /\b(journals\.|journal\.|asm\.org|acs\.org|pubs\.acs|academic\.oup|sagepub\.com|bmj\.com|frontiersin\.org|mdpi\.com|plos\.org|biomedcentral\.com|nature\.com|cell\.com|thelancet\.com|nejm\.org|annualreviews\.org|karger\.com|degruyter\.com|emerald\.com|ingentaconnect|muse\.jhu\.edu|projecteuclid|iopscience\.iop|royalsocietypublishing|pnas\.org|science\.org|aaas\.org)\b/;
+      if (journalHostPattern.test(host) || onSection('cambridge.org', '/core')) {
         meta.type = 'article-journal';
       }
     }
@@ -747,7 +756,8 @@ window.__ibidExtractorLoaded = true;
     }
 
     // News sites — set type to newspaper
-    if (/\b(nytimes|washingtonpost|theguardian|bbc\.com\/news|reuters|apnews|cnn\.com)\b/.test(host)) {
+    if (/\b(nytimes|washingtonpost|theguardian|reuters|apnews|cnn\.com)\b/.test(host) ||
+        onSection('bbc.com', '/news') || onSection('bbc.co.uk', '/news')) {
       if (meta.type === 'webpage' || meta.type === 'article') meta.type = 'article-newspaper';
     }
   }
@@ -757,13 +767,17 @@ window.__ibidExtractorLoaded = true;
   // -------------------------------------------------------------------------
 
   function extractWithNER(meta) {
-    // Only run if author is still missing
-    if (meta.author.length > 0) return;
+    // Fills only what is still missing: the author and the date are looked for separately
+    if (meta.author.length > 0 && meta.issued) return;
 
-    // Try to find author from visible page text using patterns
     const bodyText = document.body?.innerText || '';
     if (!bodyText || bodyText.length < 50) return;
 
+    if (meta.author.length === 0) extractBylineAuthors(meta, bodyText);
+    if (!meta.issued) extractTextDate(meta, bodyText);
+  }
+
+  function extractBylineAuthors(meta, bodyText) {
     // Look for "By FirstName LastName" patterns in first 2000 chars
     const headerText = bodyText.slice(0, 2000);
 
@@ -786,26 +800,25 @@ window.__ibidExtractorLoaded = true;
         if (meta.author.length > 0) break;
       }
     }
+  }
 
-    // Smart date detection if still missing
-    if (!meta.issued) {
-      // Look for date patterns in first 3000 chars
-      const dateText = bodyText.slice(0, 3000);
+  function extractTextDate(meta, bodyText) {
+    // Look for date patterns in first 3000 chars
+    const dateText = bodyText.slice(0, 3000);
 
-      // Pattern: "Published March 15, 2024" or "Posted on Jan 5, 2024"
-      const datePatterns = [
-        /(?:Published|Posted|Updated|Date|Modified)\s*:?\s*(\w+ \d{1,2},?\s+\d{4})/i,
-        /(?:Published|Posted|Updated)\s+(?:on\s+)?(\d{1,2}\s+\w+\s+\d{4})/i,
-        /(?:Published|Posted|Updated)\s+(?:on\s+)?(\w+\s+\d{1,2},?\s+\d{4})/i,
-        /(\d{4}-\d{2}-\d{2})T/,  // ISO date in text
-      ];
+    // Pattern: "Published March 15, 2024" or "Posted on Jan 5, 2024"
+    const datePatterns = [
+      /(?:Published|Posted|Updated|Date|Modified)\s*:?\s*(\w+ \d{1,2},?\s+\d{4})/i,
+      /(?:Published|Posted|Updated)\s+(?:on\s+)?(\d{1,2}\s+\w+\s+\d{4})/i,
+      /(?:Published|Posted|Updated)\s+(?:on\s+)?(\w+\s+\d{1,2},?\s+\d{4})/i,
+      /(\d{4}-\d{2}-\d{2})T/,  // ISO date in text
+    ];
 
-      for (const pattern of datePatterns) {
-        const match = dateText.match(pattern);
-        if (match) {
-          meta.issued = parseDate(match[1]);
-          if (meta.issued) break;
-        }
+    for (const pattern of datePatterns) {
+      const match = dateText.match(pattern);
+      if (match) {
+        meta.issued = parseDate(match[1]);
+        if (meta.issued) break;
       }
     }
   }

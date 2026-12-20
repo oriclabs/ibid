@@ -199,32 +199,37 @@ function applyFiltersAndRender() {
   renderCitations(filtered);
 }
 
+/** Sort-key text: a saved title or type can be a number (CSL-JSON allows it) or missing. */
+function sortText(v) {
+  return v === undefined || v === null ? '' : String(v);
+}
+
 function sortCitations(list, sortKey) {
   return list.sort((a, b) => {
     switch (sortKey) {
       case 'date-desc':
-        return (b._dateAdded || '').localeCompare(a._dateAdded || '');
+        return sortText(b._dateAdded).localeCompare(sortText(a._dateAdded));
       case 'date-asc':
-        return (a._dateAdded || '').localeCompare(b._dateAdded || '');
+        return sortText(a._dateAdded).localeCompare(sortText(b._dateAdded));
       case 'author-asc': {
         const aName = a.author?.[0]?.family || a.author?.[0]?.literal || 'zzz';
         const bName = b.author?.[0]?.family || b.author?.[0]?.literal || 'zzz';
-        return aName.localeCompare(bName);
+        return sortText(aName).localeCompare(sortText(bName));
       }
       case 'title-asc':
-        return (a.title || '').localeCompare(b.title || '');
+        return sortText(a.title).localeCompare(sortText(b.title));
       case 'year-desc': {
-        const aY = a.issued?.['date-parts']?.[0]?.[0] || 0;
-        const bY = b.issued?.['date-parts']?.[0]?.[0] || 0;
+        const aY = Number(a.issued?.['date-parts']?.[0]?.[0]) || 0;
+        const bY = Number(b.issued?.['date-parts']?.[0]?.[0]) || 0;
         return bY - aY;
       }
       case 'year-asc': {
-        const aY = a.issued?.['date-parts']?.[0]?.[0] || 9999;
-        const bY = b.issued?.['date-parts']?.[0]?.[0] || 9999;
+        const aY = Number(a.issued?.['date-parts']?.[0]?.[0]) || 9999;
+        const bY = Number(b.issued?.['date-parts']?.[0]?.[0]) || 9999;
         return aY - bY;
       }
       case 'type':
-        return (a.type || '').localeCompare(b.type || '');
+        return sortText(a.type).localeCompare(sortText(b.type));
       default:
         return 0;
     }
@@ -371,7 +376,7 @@ function renderCitationRow(item) {
                 ${IbidUtils.visitUrl(item) ? `<button class="btn-visit-source p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-blue-500 transition-colors" data-url="${esc(IbidUtils.visitUrl(item))}" title="Visit source" aria-label="Visit source">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                 </button>` : ''}
-                <button class="btn-edit-cite p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-saffron-500 transition-colors" data-ref="${ref}" title="Edit" aria-label="Edit ${esc(title)}">
+                <button class="btn-edit-cite p-1 rounded text-zinc-500 dark:text-zinc-400 hover:text-saffron-700 dark:hover:text-saffron-400 transition-colors" data-ref="${ref}" title="Edit" aria-label="Edit ${esc(title)}">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                 </button>
               <button class="btn-star p-1 rounded transition-colors ${isStarred ? 'text-saffron-700 dark:text-saffron-400' : 'text-zinc-500 dark:text-zinc-400 hover:text-saffron-600 dark:hover:text-saffron-400'}" data-ref="${ref}" title="${isStarred ? 'Unstar' : 'Star'}" aria-label="Star ${esc(title)}" aria-pressed="${!!isStarred}">
@@ -474,9 +479,14 @@ function previewStyle(ref) {
   return previewPickers.get(ref)?.getSelectedId?.() || previewOf(ref)?.dataset.style || 'apa';
 }
 
+// Every action below finds its entry with the version the user acted on (`expected`), so a
+// change made meanwhile in another Ibid window can't redirect it to a different entry.
+const CHANGED_ELSEWHERE = 'This citation was changed or removed in another Ibid window, so nothing was done. Check the list and try again.';
+
 async function toggleStar(ref) {
+  const expected = itemByRef(ref);
   await changeLibrary((list) => {
-    const i = IbidUtils.indexOfRef(list, ref);
+    const i = IbidUtils.indexOfRef(list, ref, expected);
     if (i < 0) return null;
     list[i] = { ...list[i], _starred: !list[i]._starred };
     return list;
@@ -495,10 +505,19 @@ async function deleteRow(ref) {
 
   // The library is read again: it may have changed while the dialog was open
   selectedRefs.clear(); // positions of same-ID entries shift after a delete
+  let missed = false;
   await changeLibrary((list) => {
-    const i = IbidUtils.indexOfRef(list, ref);
-    return i < 0 ? null : IbidUtils.removeIndices(list, [i]);
+    const i = IbidUtils.indexOfRef(list, ref, item);
+    if (i < 0) { missed = true; return null; }
+    return IbidUtils.removeIndices(list, [i]);
   });
+  if (missed) await ibidAlert(CHANGED_ELSEWHERE, 'error');
+}
+
+/** Show a short result on a copy button, then its label again. */
+function copyFeedback(btn, text, label) {
+  btn.textContent = text;
+  setTimeout(() => { btn.textContent = label; }, 1500);
 }
 
 async function copyPreviewBib(btn, ref) {
@@ -506,25 +525,25 @@ async function copyPreviewBib(btn, ref) {
   if (!item) return;
   const style = previewStyle(ref);
   const copyFormat = $('#sp-pref-copy-format')?.value || 'text';
-  if (!(await CitationFormatter.formatBib(item, style))) {
-    btn.textContent = 'Nothing to copy';
-    setTimeout(() => { btn.textContent = 'Copy Bib'; }, 1500);
+  const text = await CitationFormatter.formatBib(item, style);
+  if (!text) { copyFeedback(btn, 'Nothing to copy', 'Copy Bib'); return; }
+  try {
+    if (copyFormat === 'rich') {
+      const html = await CitationFormatter.formatBib(item, style, { html: true });
+      try {
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+          'text/html': new Blob([html || text], { type: 'text/html' }),
+        })]);
+      } catch { await navigator.clipboard.writeText(text); }
+    } else {
+      await navigator.clipboard.writeText(text);
+    }
+  } catch {
+    copyFeedback(btn, 'Copy failed', 'Copy Bib');
     return;
   }
-  if (copyFormat === 'rich') {
-    const html = await CitationFormatter.formatBib(item, style, { html: true });
-    const text = await CitationFormatter.formatBib(item, style);
-    try {
-      await navigator.clipboard.write([new ClipboardItem({
-        'text/plain': new Blob([text], { type: 'text/plain' }),
-        'text/html': new Blob([html], { type: 'text/html' }),
-      })]);
-    } catch { await navigator.clipboard.writeText(text); }
-  } else {
-    await navigator.clipboard.writeText(await CitationFormatter.formatBib(item, style));
-  }
-  btn.textContent = 'Copied!';
-  setTimeout(() => { btn.textContent = 'Copy Bib'; }, 1500);
+  copyFeedback(btn, 'Copied!', 'Copy Bib');
 }
 
 async function copyPreviewIntext(btn, ref) {
@@ -533,9 +552,13 @@ async function copyPreviewIntext(btn, ref) {
   const style = previewStyle(ref);
   const narrative = isNarrative(previewOf(ref));
   const text = await CitationFormatter.formatIntext(item, style, narrative) || CitationFormatter.formatIntextSync(item, style, narrative);
-  await navigator.clipboard.writeText(text);
-  btn.textContent = 'Copied!';
-  setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    copyFeedback(btn, 'Copy failed', 'Copy');
+    return;
+  }
+  copyFeedback(btn, 'Copied!', 'Copy');
 }
 
 async function setPreviewMode(ref, mode) {
@@ -600,14 +623,20 @@ function updateBulkBar() {
   }
 }
 
-/** Positions of the selected entries in a freshly read library. */
-function selectedIndices(list) {
-  return [...selectedRefs].map((ref) => IbidUtils.indexOfRef(list, ref)).filter((i) => i >= 0);
+/** The selected entries as the user sees them, to find again in a freshly read library. */
+function selectedEntries() {
+  return [...selectedRefs].map((ref) => ({ ref, expected: itemByRef(ref) }));
+}
+
+/** Positions of those entries in a freshly read library (unchanged entries only). */
+function indicesOf(list, entries) {
+  return entries.map(({ ref, expected }) => IbidUtils.indexOfRef(list, ref, expected)).filter((i) => i >= 0);
 }
 
 async function bulkStar(starred) {
+  const entries = selectedEntries();
   await changeLibrary((list) => {
-    for (const i of selectedIndices(list)) list[i] = { ...list[i], _starred: starred };
+    for (const i of indicesOf(list, entries)) list[i] = { ...list[i], _starred: starred };
     return list;
   });
 }
@@ -623,12 +652,15 @@ $('#bulk-delete').addEventListener('click', async () => {
     { confirmText: 'Delete', danger: true }
   );
   if (!ok) return;
-  const refs = new Set(selectedRefs);
+  const entries = selectedEntries();
   selectedRefs.clear();
+  let skipped = 0;
   await changeLibrary((list) => {
-    const indices = [...refs].map((ref) => IbidUtils.indexOfRef(list, ref)).filter((i) => i >= 0);
+    const indices = indicesOf(list, entries);
+    skipped = entries.length - indices.length;
     return indices.length ? IbidUtils.removeIndices(list, indices) : null;
-  }, { snapshotReason: `Before deleting ${count} citation${count > 1 ? 's' : ''}` });
+  }, { snapshotReason: `Before deleting ${count} citation${count > 1 ? 's' : ''}` }).catch(() => {});
+  if (skipped) await ibidAlert(`${skipped} of the selected citations changed in another Ibid window and were not deleted.`, 'error');
 });
 
 $('#bulk-cancel').addEventListener('click', () => {
@@ -642,7 +674,9 @@ $('#bulk-cancel').addEventListener('click', () => {
 // ---------------------------------------------------------------------------
 
 let editRef = null; // the entry being edited
+let editEntry = null; // that entry as it was opened; Save only writes while it is unchanged
 let editInitial = null; // the form as it was opened, to tell which fields the user changed
+let editQuotes = []; // the quotes as edited: removing one only takes effect on Save
 
 const EDIT_INPUTS = {
   title: '#edit-title', authors: '#edit-authors', date: '#edit-date', type: '#edit-type',
@@ -670,6 +704,7 @@ async function openEditPanel(ref) {
   const item = citations[index];
   if (!item) return;
   editRef = ref;
+  editEntry = item;
 
   const values = IbidUtils.editFormValues(item);
   fillTypeSelect($('#edit-type'), values.type);
@@ -689,8 +724,15 @@ async function openEditPanel(ref) {
   for (const [key, sel] of Object.entries(EDIT_INPUTS)) $(sel).value = values[key];
   editInitial = readEditForm(); // as the browser shows it, so untouched fields compare equal
 
-  // Quotes
-  const quotes = Array.isArray(item._quotes) ? item._quotes : [];
+  editQuotes = Array.isArray(item._quotes) ? item._quotes.slice() : [];
+  renderEditQuotes();
+
+  $('#edit-panel').classList.remove('hidden');
+}
+
+/** The quotes list in the edit panel, from the draft (editQuotes). */
+function renderEditQuotes() {
+  const quotes = editQuotes;
   const quotesSection = $('#edit-quotes-section');
   const quotesList = $('#edit-quotes-list');
   if (quotes.length > 0) {
@@ -710,22 +752,16 @@ async function openEditPanel(ref) {
     }).join('');
 
     for (const btn of quotesList.querySelectorAll('.btn-delete-quote')) {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', () => {
         const qi = parseInt(btn.dataset.index, 10);
-        await changeLibrary((list) => {
-          const i = IbidUtils.indexOfRef(list, ref);
-          if (i < 0 || !Array.isArray(list[i]._quotes)) return null;
-          list[i] = { ...list[i], _quotes: list[i]._quotes.filter((_, j) => j !== qi) };
-          return list;
-        });
-        openEditPanel(ref); // refresh
+        editQuotes = editQuotes.filter((_, j) => j !== qi);
+        renderEditQuotes();
+        $('#edit-save')?.focus();
       });
     }
   } else {
     quotesSection.classList.add('hidden');
   }
-
-  $('#edit-panel').classList.remove('hidden');
 }
 
 $('#edit-close').addEventListener('click', () => {
@@ -746,37 +782,40 @@ $('#edit-save').addEventListener('click', async () => {
   if (!editRef || !editInitial) return;
   const current = readEditForm();
   const ref = editRef;
+  const expected = editEntry;
+  const quotesBefore = Array.isArray(expected?._quotes) ? expected._quotes : [];
+  const quotesChanged = JSON.stringify(editQuotes) !== JSON.stringify(quotesBefore);
   let found = false;
   let item = null;
   let changed = [];
   await changeLibrary((list) => {
-    const i = IbidUtils.indexOfRef(list, ref);
+    const i = IbidUtils.indexOfRef(list, ref, expected);
     if (i < 0) return null;
     found = true;
     ({ item, changed } = IbidUtils.applyEditForm(list[i], editInitial, current));
+    if (quotesChanged) {
+      item = { ...item, _quotes: editQuotes.slice() };
+      changed = [...changed, 'quotes'];
+    }
     if (!changed.length) return null;
     list[i] = item;
     return list;
   });
   if (!found) {
-    await ibidAlert('This citation was removed while you were editing it.', 'error');
+    await ibidAlert('This citation was changed or removed in another Ibid window while you were editing it, so your edits were not saved.', 'error');
     $('#edit-panel').classList.add('hidden');
     return;
   }
   if (changed.length) {
-    // Auto-create tags that don't exist yet
+    // Auto-create tags that don't exist yet (read fresh under the lock, so a tag made in
+    // another window meanwhile isn't lost)
     if (changed.includes('tags') && Array.isArray(item._tags)) {
-      let tagsChanged = false;
-      for (const t of item._tags) {
-        if (!allTags.find(td => td.name === t)) {
-          allTags.push({ id: crypto.randomUUID(), name: t, color: '#a1a1aa' });
-          tagsChanged = true;
-        }
-      }
-      if (tagsChanged) {
-        await chrome.storage.local.set({ tags: allTags });
-        renderTagFilters();
-      }
+      const names = item._tags;
+      await changeTags((tags) => {
+        const missing = names.filter((t) => !tags.some((td) => td.name === t));
+        if (!missing.length) return null;
+        return [...tags, ...missing.map((name) => ({ id: crypto.randomUUID(), name, color: '#a1a1aa' }))];
+      });
     }
   }
 
@@ -866,10 +905,17 @@ $('#btn-rename-project')?.addEventListener('click', async () => {
     $('#project-actions').classList.remove('hidden');
 
     if (name && name !== proj.name) {
-      if (projects.some(p => p.id !== projId && p.name.toLowerCase() === name.toLowerCase())) return;
-      proj.name = name;
-      await chrome.storage.local.set({ projects });
-      populateProjectFilter(projects);
+      // Read the latest list under the lock: another window may have added a project meanwhile
+      const updated = await IbidUtils.withLibraryLock(async () => {
+        const { projects: latest = [] } = await chrome.storage.local.get(['projects']);
+        const target = latest.find((p) => p.id === projId);
+        if (!target || latest.some((p) => p.id !== projId && p.name.toLowerCase() === name.toLowerCase())) return null;
+        const next = latest.map((p) => (p.id === projId ? { ...p, name } : p));
+        await chrome.storage.local.set({ projects: next });
+        return next;
+      });
+      if (!updated) return;
+      populateProjectFilter(updated);
       sel.value = projId;
       updateProjectActions();
     }
@@ -967,16 +1013,20 @@ function showNewProjectInput() {
       return;
     }
 
-    const { projects = [] } = await chrome.storage.local.get(['projects']);
-    if (projects.some(p => p.name.toLowerCase() === name.toLowerCase())) {
+    const id = 'proj_' + Date.now();
+    // Read the latest list under the lock, so a project made in another window isn't lost
+    const projects = await IbidUtils.withLibraryLock(async () => {
+      const { projects: latest = [] } = await chrome.storage.local.get(['projects']);
+      if (latest.some((p) => p.name.toLowerCase() === name.toLowerCase())) return null;
+      const next = [...latest, { id, name, defaultStyle: 'apa' }];
+      await chrome.storage.local.set({ projects: next });
+      return next;
+    });
+    if (!projects) {
       sel.value = 'all';
       applyFiltersAndRender();
       return;
     }
-
-    const id = 'proj_' + Date.now();
-    projects.push({ id, name, defaultStyle: 'apa' });
-    await chrome.storage.local.set({ projects });
     populateProjectFilter(projects);
     sel.value = id;
     applyFiltersAndRender();
@@ -1060,7 +1110,22 @@ $('#file-input').addEventListener('change', async (e) => {
 $('#btn-parse').addEventListener('click', async () => {
   const text = $('#import-text').value.trim();
   if (text) await parseAndPreview(text, 'auto');
+  else clearImportPreview();
 });
+
+// A preview of pasted text stops being valid once the text changes: it must be parsed again
+let previewFromText = false;
+$('#import-text').addEventListener('input', () => {
+  if (previewFromText) clearImportPreview();
+});
+
+/** Hide the preview and forget its entries, so nothing stale can be imported. */
+function clearImportPreview() {
+  parsedEntries = [];
+  previewFromText = false;
+  $('#preview-list').innerHTML = '';
+  $('#import-preview').classList.add('hidden');
+}
 
 $('#btn-select-all').addEventListener('click', () => {
   for (const cb of $$('.import-checkbox')) cb.checked = true;
@@ -1087,9 +1152,13 @@ function detectFormatFromFilename(name) {
   return 'auto';
 }
 
-async function parseAndPreview(text, format, { append = false } = {}) {
+async function parseAndPreview(text, format, { append = false, fromText = !append } = {}) {
   showImportStatus('info', 'Parsing...');
   const earlier = append ? parsedEntries : [];
+  // A new parse replaces the preview: until it finishes there is nothing to import
+  if (!append) clearImportPreview();
+  const importBtn = $('#btn-import-selected');
+  if (importBtn) importBtn.disabled = true;
   try {
     const res = await chrome.runtime.sendMessage({ action: 'parseImport', text, format });
     if (res?.error) {
@@ -1137,9 +1206,12 @@ async function parseAndPreview(text, format, { append = false } = {}) {
     parsedEntries = [...earlier, ...parsedEntries];
 
     showImportStatus('success', `Parsed ${parsedEntries.length} entr${parsedEntries.length === 1 ? 'y' : 'ies'}${errCount ? `, ${errCount} error(s)` : ''}`);
+    previewFromText = fromText;
     renderPreviewList(parsedEntries);
   } catch (err) {
     showImportStatus('error', `Parse failed: ${err.message}`);
+  } finally {
+    if (importBtn) importBtn.disabled = false;
   }
 }
 
@@ -1167,7 +1239,10 @@ function renderPreviewList(entries) {
 }
 
 async function importSelected() {
-  const indices = Array.from($$('.import-checkbox:checked')).map((cb) => parseInt(cb.dataset.index));
+  // Only entries of the preview on screen (a stale checkbox has no entry behind it)
+  const indices = Array.from($$('.import-checkbox:checked'))
+    .map((cb) => parseInt(cb.dataset.index, 10))
+    .filter((i) => Number.isInteger(i) && parsedEntries[i] && typeof parsedEntries[i] === 'object');
   if (indices.length === 0) { showImportStatus('error', 'No entries selected.'); return; }
 
   const importProjectId = $('#import-project')?.value || 'default';
@@ -1622,13 +1697,18 @@ function normalizeForDupe(s) {
 
 /** Why two entries look like the same work, or null. */
 function dupeReason(a, b) {
-  if (a.DOI && b.DOI && String(a.DOI).toLowerCase() === String(b.DOI).toLowerCase()) return 'Same DOI';
-  if (typeof a.ISBN === 'string' && typeof b.ISBN === 'string'
-      && a.ISBN.replace(/[-\s]/g, '') === b.ISBN.replace(/[-\s]/g, '')
+  if (a.DOI && b.DOI) {
+    // Two different DOIs are two works, however alike the rest looks
+    return String(a.DOI).toLowerCase() === String(b.DOI).toLowerCase() ? 'Same DOI' : null;
+  }
+  const isbnA = typeof a.ISBN === 'string' ? a.ISBN.replace(/[-\s]/g, '') : '';
+  const isbnB = typeof b.ISBN === 'string' ? b.ISBN.replace(/[-\s]/g, '') : '';
+  if (isbnA && isbnA === isbnB
       && a.type !== 'chapter' && b.type !== 'chapter') return 'Same ISBN'; // chapters share their book's ISBN
   if (a.title && b.title) {
     const na = normalizeForDupe(a.title), nb = normalizeForDupe(b.title);
-    if (na.length > 15 && na === nb) return 'Same title';
+    const books = [a, b].map((x) => normalizeForDupe(x['container-title']));
+    if (na.length > 15 && na === nb && !(books[0] && books[1] && books[0] !== books[1])) return 'Same title';
   }
   return null;
 }
@@ -1714,7 +1794,7 @@ function scanDuplicates() {
       // The library is read again: it may have changed while the dialog was open
       selectedRefs.clear();
       await changeLibrary((list) => {
-        const indices = group.refs.map((ref) => IbidUtils.indexOfRef(list, ref)).filter((i) => i >= 0);
+        const indices = group.refs.map((ref, k) => IbidUtils.indexOfRef(list, ref, group.items[k])).filter((i) => i >= 0);
         return indices.length < 2 ? null : IbidUtils.mergeDuplicates(list, indices).citations;
       }, { snapshotReason: `Before merging ${group.items.length} duplicates` });
       scanDuplicates();
@@ -1730,7 +1810,7 @@ function scanDuplicates() {
       if (!ok) return;
       selectedRefs.clear();
       await changeLibrary((list) => {
-        const i = IbidUtils.indexOfRef(list, group.refs[ii]);
+        const i = IbidUtils.indexOfRef(list, group.refs[ii], group.items[ii]);
         return i < 0 ? null : IbidUtils.removeIndices(list, [i]);
       });
       scanDuplicates();
