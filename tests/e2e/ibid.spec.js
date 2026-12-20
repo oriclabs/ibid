@@ -50,9 +50,11 @@ test.afterAll(async () => {
   console.log(`TOTAL: ${passed} passed, ${failed} failed, ${warnings} warnings`);
   console.log('='.repeat(80) + '\n');
 
-  // Write results to file
+  // Write results to file (test output, not a tracked file: test-results/ is gitignored)
   const fs = require('fs');
-  const reportPath = require('path').resolve(__dirname, 'e2e-results.md');
+  const reportDir = require('path').resolve(__dirname, '../../test-results');
+  fs.mkdirSync(reportDir, { recursive: true });
+  const reportPath = require('path').join(reportDir, 'legacy-e2e-results.md');
   let md = `# Ibid E2E Test Results\n\nRun: ${new Date().toISOString()}\n\n`;
   for (const section of sections) {
     md += `## ${section}\n\n`;
@@ -67,6 +69,8 @@ test.afterAll(async () => {
   console.log(`Results written to: ${reportPath}`);
 
   await ctx.context.close();
+  // The checks above log instead of asserting; a logged failure still fails the run
+  expect(failed, `${failed} legacy check(s) failed; see the list above`).toBe(0);
 });
 
 // =============================================================================
@@ -1651,8 +1655,8 @@ test.describe('Phase 9 — Projects & Validation', () => {
     const checks = [
       { sel: '#field-title', expected: '500' },
       { sel: '#field-authors', expected: '2000' },
-      { sel: '#field-date', expected: '10' },
-      { sel: '#field-doi', expected: '200' },
+      { sel: '#field-date', expected: '32' }, // room for "Spring 2024", "c. 1850", seasons
+      { sel: '#field-doi', expected: '2048' }, // DOI, ISBN, PMID or a full URL
       { sel: '#field-publisher', expected: '200' },
       { sel: '#field-container', expected: '300' },
       { sel: '#field-volume', expected: '20' },
@@ -1684,7 +1688,7 @@ test.describe('Phase 9 — Projects & Validation', () => {
       { sel: '#manual-title', expected: '500' },
       { sel: '#manual-authors', expected: '2000' },
       { sel: '#manual-year', expected: '4' },
-      { sel: '#manual-doi', expected: '200' },
+      { sel: '#manual-doi', expected: '2048' }, // DOI or a full URL
       { sel: '#manual-volume', expected: '20' },
       { sel: '#manual-issue', expected: '20' },
       { sel: '#manual-pages', expected: '30' },
@@ -2010,9 +2014,17 @@ test.describe('Phase 9B — Latest Features', () => {
 // PHASE 10: Chrome Web Store Screenshots
 // =============================================================================
 
-const SCREENSHOT_DIR = require('path').resolve(__dirname, 'screenshots');
+// Store and help screenshots are made on request only (npm run screenshots, which sets
+// IBID_SCREENSHOTS=1): they open live pages and write into tracked folders, including the
+// help images that ship in the extension. Otherwise screenshots go to test-results/.
+const MAKE_SCREENSHOTS = Boolean(process.env.IBID_SCREENSHOTS);
+const SCREENSHOT_DIR = MAKE_SCREENSHOTS
+  ? require('path').resolve(__dirname, 'screenshots')
+  : require('path').resolve(__dirname, '../../test-results/legacy-screenshots');
+require('fs').mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
 test.describe('Phase 10 — Store Screenshots', () => {
+  test.skip(!MAKE_SCREENSHOTS, 'Store and help screenshots: run with IBID_SCREENSHOTS=1 (npm run screenshots)');
   const NATURE_URL = 'https://www.nature.com/articles/s41586-024-08219-w';
 
   // Helper: take popup screenshot at natural width, then composite onto a webpage background

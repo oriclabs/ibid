@@ -19,9 +19,25 @@ export async function publishEdge({ zip, productId, clientId, apiKey, notes = ""
     if (res.status !== 202) throw new Error(`${what}: Edge answered ${res.status} ${await res.text()}`);
     const op = res.headers.get("location");
     if (!op) throw new Error(`${what}: Edge gave no operation to follow`);
+    let hiccups = 0;
     for (let i = 0; i < tries; i++) {
       const r = await fetch(`${statusUrl}/${op}`, { headers });
-      const body = await r.json();
+      if (!r.ok) {
+        // A busy or briefly failing service (429, 5xx) is waited out a few times; any
+        // other answer, or one that keeps failing, stops with Edge's own words.
+        const text = await r.text();
+        if ((r.status === 429 || r.status >= 500) && ++hiccups <= 5) {
+          await wait(5000 * hiccups);
+          continue;
+        }
+        throw new Error(`${what}: checking the status, Edge answered ${r.status} ${text.slice(0, 300)}`);
+      }
+      let body;
+      try {
+        body = await r.json();
+      } catch {
+        throw new Error(`${what}: Edge's status answer was not JSON`);
+      }
       if (body.status === "Succeeded") return body;
       // Microsoft documents only "InProgress"; anything else that is not
       // success is treated as a failure, with whatever Edge said.

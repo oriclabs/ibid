@@ -26,8 +26,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - run: rustup target add wasm32-unknown-unknown
@@ -48,6 +48,8 @@ jobs:
       - run: xvfb-run -a npm run test:contrast
       - name: Store packages build
         run: |
+          # The tests must not have changed the extension's tracked files
+          git diff --exit-code --stat -- browser/chrome browser/firefox
           node scripts/build-store-packages.js
           echo "VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4

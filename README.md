@@ -194,7 +194,9 @@ npm run css:watch      # Watch Tailwind CSS changes
 - **JS unit** (`tests/extension`): library changes, automatic backups, backup validation, duplicate matching, PubMed mapping, formatted export files
 - **End-to-end** (`tests/e2e`): a real upgrade from the v0.1.0 store release with a saved library, saving from two pages at once, delete/merge/restore flows, dialogs, export and copy
 - **Contrast** (`scripts/check-contrast.cjs`): every popup, side panel, settings and help state in light and dark mode
-- **Release** (`tests/release.test.mjs`): matching versions, the Firefox add-on ID, release notes, the Edge upload
+- **Release** (`tests/release.test.mjs`): matching versions, the Firefox add-on ID, release notes, the Edge upload, and what the Publish workflow decides to publish (`scripts/release-plan.sh`)
+
+Store screenshots and the help page's images come from a live article page, so the test runs never make them. `npm run screenshots` makes both; check the images before committing them.
 
 ### Releasing
 

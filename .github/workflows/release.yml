@@ -79,7 +79,7 @@ jobs:
       edge: ${{ steps.plan.outputs.edge }}
       firefox: ${{ steps.plan.outputs.firefox }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -88,48 +88,10 @@ jobs:
           IN_CHROME: ${{ inputs.chrome }}
           IN_EDGE: ${{ inputs.edge }}
           IN_FIREFOX: ${{ inputs.firefox }}
-          HAVE_CHROME: ${{ vars.CHROME_EXTENSION_ID != '' && vars.CHROME_PUBLISHER_ID != '' && secrets.CHROME_REFRESH_TOKEN != '' }}
-          HAVE_EDGE: ${{ vars.EDGE_PRODUCT_ID != '' && secrets.EDGE_API_KEY != '' }}
+          HAVE_CHROME: ${{ vars.CHROME_EXTENSION_ID != '' && vars.CHROME_PUBLISHER_ID != '' && secrets.CHROME_CLIENT_ID != '' && secrets.CHROME_CLIENT_SECRET != '' && secrets.CHROME_REFRESH_TOKEN != '' }}
+          HAVE_EDGE: ${{ vars.EDGE_PRODUCT_ID != '' && secrets.EDGE_CLIENT_ID != '' && secrets.EDGE_API_KEY != '' }}
           HAVE_FIREFOX: ${{ secrets.AMO_JWT_ISSUER != '' && secrets.AMO_JWT_SECRET != '' }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "::error::Publish runs from main only; this run is on $GITHUB_REF_NAME."
-            exit 1
-          fi
-          v=$(node -p "require('./package.json').version")
-          if gh release view "v$v" > /dev/null 2>&1; then new=false; else new=true; fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "new=$new" >> "$GITHUB_OUTPUT"
-
-          if [ "$EVENT" = workflow_dispatch ]; then
-            want_website=$IN_WEBSITE; want_chrome=$IN_CHROME; want_edge=$IN_EDGE; want_firefox=$IN_FIREFOX
-          else
-            want_website=false; want_chrome=$new; want_edge=$new; want_firefox=$new
-          fi
-
-          echo "### Publishing Ibid $v" >> "$GITHUB_STEP_SUMMARY"
-          stores=false
-          decide() { # name wanted have-credentials
-            local out=false
-            if [ "$2" = true ]; then
-              if [ "$3" = true ] || [ "$EVENT" = workflow_dispatch ]; then out=true
-              else echo "::notice::$1: skipped, no credentials set"; fi
-            fi
-            [ "$out" = true ] && stores=true
-            echo "$1=$out" >> "$GITHUB_OUTPUT"
-            echo "- $1: $([ "$out" = true ] && echo yes || echo no)" >> "$GITHUB_STEP_SUMMARY"
-          }
-          echo "website=$want_website" >> "$GITHUB_OUTPUT"
-          echo "- website: $([ "$want_website" = true ] && echo yes || echo no)" >> "$GITHUB_STEP_SUMMARY"
-          decide chrome "$want_chrome" "$HAVE_CHROME"
-          decide edge "$want_edge" "$HAVE_EDGE"
-          decide firefox "$want_firefox" "$HAVE_FIREFOX"
-
-          # Build when a store needs the zips, or a new version needs its GitHub release.
-          if [ "$stores" = true ] || { [ "$EVENT" = push ] && [ "$new" = true ]; }; then build=true; else build=false; fi
-          echo "build=$build" >> "$GITHUB_OUTPUT"
-          [ "$new" = true ] && [ "$build" = true ] && echo "- GitHub release v$v: yes" >> "$GITHUB_STEP_SUMMARY" || true
+        run: bash scripts/release-plan.sh
 
   website:
     needs: plan
@@ -142,8 +104,8 @@ jobs:
     if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -173,6 +135,9 @@ jobs:
       - name: Package
         run: |
           v=${{ needs.plan.outputs.version }}
+          # Ship exactly the committed extension: stop if building or testing changed any
+          # tracked file in it (the engine and CSS outputs are not tracked)
+          git diff --exit-code --stat -- browser/chrome browser/firefox
           node scripts/build-store-packages.js
           mkdir -p release
           for browser in chrome edge firefox; do
@@ -218,15 +183,18 @@ jobs:
             --target "$GITHUB_SHA" --title "Ibid $V" --notes-file release/notes.md
 
   chrome:
-    needs: [plan, build]
-    if: needs.plan.outputs.chrome == 'true'
+    # After the GitHub release when this run makes one; never after a failed one
+    needs: [plan, build, github-release]
+    if: >-
+      always() && needs.plan.outputs.chrome == 'true' && needs.build.result == 'success'
+      && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: packages
           path: release
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - name: Submit to the Chrome Web Store
@@ -243,16 +211,19 @@ jobs:
           npx --yes chrome-webstore-upload-cli@4 --source "release/$PRODUCT-${{ needs.plan.outputs.version }}-chrome.zip"
 
   edge:
-    needs: [plan, build]
-    if: needs.plan.outputs.edge == 'true'
+    # After the GitHub release when this run makes one; never after a failed one
+    needs: [plan, build, github-release]
+    if: >-
+      always() && needs.plan.outputs.edge == 'true' && needs.build.result == 'success'
+      && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           name: packages
           path: release
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - name: Submit to Microsoft Edge Add-ons
@@ -268,15 +239,18 @@ jobs:
           node scripts/publish-edge.mjs "release/$PRODUCT-${{ needs.plan.outputs.version }}-edge.zip"
 
   firefox:
-    needs: [plan, build]
-    if: needs.plan.outputs.firefox == 'true'
+    # After the GitHub release when this run makes one; never after a failed one
+    needs: [plan, build, github-release]
+    if: >-
+      always() && needs.plan.outputs.firefox == 'true' && needs.build.result == 'success'
+      && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: packages
           path: release
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - name: Submit to Firefox Add-ons
