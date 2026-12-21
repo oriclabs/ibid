@@ -70,7 +70,7 @@ Source code: https://github.com/oriclabs/ibid
 Categories (by hand): Search Tools, Web Development (as now; AMO has no research category)
 Tags: scholar, privacy
 Homepage: https://ibid.oriclabs.com
-Support email: support@oriclabs.com
+Support email: ibid@oriclabs.com
 Support site: https://github.com/oriclabs/ibid/issues
 License: MIT
 Privacy policy: paste the text of https://ibid.oriclabs.com/privacy, or link it
