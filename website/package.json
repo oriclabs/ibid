@@ -1,0 +1,20 @@
+{
+  "name": "ibid-website",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ibid.oriclabs.com, the website of the Ibid citation manager",
+  "type": "module",
+  "scripts": {
+    "tokens": "node scripts/build-tokens.mjs",
+    "examples": "node scripts/render-examples.mjs",
+    "dev": "npm run tokens && astro dev",
+    "build": "npm run tokens && astro build",
+    "preview": "astro preview",
+    "check": "node scripts/check-site.mjs",
+    "preview:deploy": "npm run build && npm run check && npx wrangler@4 pages deploy dist --project-name ibid --branch next"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.61.1",
+    "astro": "^6.4.8"
+  }
+}

@@ -140,10 +140,34 @@ pub fn serialize_item(item: &CslItem) -> String {
         lines.push(format!("ET  - {}", ed));
     }
 
-    // End
-    lines.push("ER  - ".into());
+    // Every line above is one tag and its value. A line break (or other control character)
+    // inside a value would start a new line, and so could forge a tag or a whole record:
+    // clean every line so each value stays on its own.
+    let mut out: Vec<String> = lines.iter().map(|l| ris_clean(l)).collect();
 
-    lines.join("\n")
+    // End
+    out.push("ER  - ".into());
+
+    out.join("\n")
+}
+
+/// A value on one line: each run of control characters (\r, \n, tab, and the Unicode line
+/// and paragraph separators) becomes a single space.
+pub fn ris_clean(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_break = false;
+    for c in s.chars() {
+        if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+            if !in_break {
+                out.push(' ');
+                in_break = true;
+            }
+        } else {
+            out.push(c);
+            in_break = false;
+        }
+    }
+    out
 }
 
 /// Serialize multiple items to RIS

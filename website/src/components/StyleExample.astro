@@ -1,0 +1,71 @@
+---
+// One real paper, formatted by Ibid's own engine in several styles (src/data/examples.json,
+// written by scripts/render-examples.mjs). The first style is in the HTML, so the page
+// reads correctly without JavaScript; the tabs switch between the others.
+import data from '../data/examples.json';
+const { examples } = data;
+const first = examples[0];
+const intext = (e) => (/^\d+$/.test(e.intext) ? `superscript ${e.intext}` : e.intext);
+---
+<figure class="example" aria-labelledby="example-title">
+  <div class="example-head">
+    <strong id="example-title">One paper, five styles</strong>
+    <p>Watson &amp; Crick, <i>Nature</i>, 1953</p>
+  </div>
+  <div class="tabs" role="tablist" aria-label="Citation style">
+    {examples.map((e, i) => (
+      <button class="tab" type="button" role="tab" id={`tab-${e.id}`} aria-selected={i === 0 ? 'true' : 'false'}
+        aria-controls="example-panel" tabindex={i === 0 ? '0' : '-1'} data-index={i}>{e.label}</button>
+    ))}
+  </div>
+  <div id="example-panel" role="tabpanel" aria-labelledby={`tab-${first.id}`}>
+    <div class="entry">
+      <span class="entry-label">Reference list entry</span>
+      <span class="bib" set:html={first.html}></span>
+    </div>
+    <div class="intext">
+      <span><span class="entry-label" style="display:inline">In the text:</span> <span class="cite">{intext(first)}</span></span>
+      <button class="copy" type="button">Copy entry</button>
+    </div>
+  </div>
+  <figcaption class="example-note">Formatted from the paper's details by the same engine the extension runs.</figcaption>
+  <script type="application/json" id="example-data" set:html={JSON.stringify(examples.map((e) => ({ id: e.id, html: e.html, text: e.text, intext: intext(e) })))}></script>
+</figure>
+<script is:inline>
+  (() => {
+    const examples = JSON.parse(document.getElementById('example-data').textContent);
+    const tabs = [...document.querySelectorAll('.example .tab')];
+    const panel = document.getElementById('example-panel');
+    const copy = panel.querySelector('.copy');
+    let current = 0;
+    const show = (i, focus) => {
+      current = i;
+      tabs.forEach((t, j) => { t.setAttribute('aria-selected', String(j === i)); t.tabIndex = j === i ? 0 : -1; });
+      if (focus) tabs[i].focus();
+      panel.setAttribute('aria-labelledby', tabs[i].id);
+      panel.querySelector('.bib').innerHTML = examples[i].html; // generated at build time from our own data
+      panel.querySelector('.cite').textContent = examples[i].intext;
+      copy.textContent = 'Copy entry';
+    };
+    tabs.forEach((t, i) => {
+      t.addEventListener('click', () => show(i));
+      t.addEventListener('keydown', (e) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        if (step) { e.preventDefault(); show((i + step + tabs.length) % tabs.length, true); }
+        else if (e.key === 'Home') { e.preventDefault(); show(0, true); }
+        else if (e.key === 'End') { e.preventDefault(); show(tabs.length - 1, true); }
+      });
+    });
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/html': new Blob([examples[current].html], { type: 'text/html' }),
+          'text/plain': new Blob([examples[current].text], { type: 'text/plain' }),
+        })]);
+      } catch {
+        try { await navigator.clipboard.writeText(examples[current].text); } catch { copy.textContent = 'Copy failed'; return; }
+      }
+      copy.textContent = 'Copied';
+    });
+  })();
+</script>

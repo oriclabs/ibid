@@ -50,9 +50,11 @@ test.afterAll(async () => {
   console.log(`TOTAL: ${passed} passed, ${failed} failed, ${warnings} warnings`);
   console.log('='.repeat(80) + '\n');
 
-  // Write results to file
+  // Write results to file (test output, not a tracked file: test-results/ is gitignored)
   const fs = require('fs');
-  const reportPath = require('path').resolve(__dirname, 'e2e-results.md');
+  const reportDir = require('path').resolve(__dirname, '../../test-results');
+  fs.mkdirSync(reportDir, { recursive: true });
+  const reportPath = require('path').join(reportDir, 'legacy-e2e-results.md');
   let md = `# Ibid E2E Test Results\n\nRun: ${new Date().toISOString()}\n\n`;
   for (const section of sections) {
     md += `## ${section}\n\n`;
@@ -67,6 +69,8 @@ test.afterAll(async () => {
   console.log(`Results written to: ${reportPath}`);
 
   await ctx.context.close();
+  // The checks above log instead of asserting; a logged failure still fails the run
+  expect(failed, `${failed} legacy check(s) failed; see the list above`).toBe(0);
 });
 
 // =============================================================================
@@ -1651,8 +1655,8 @@ test.describe('Phase 9 — Projects & Validation', () => {
     const checks = [
       { sel: '#field-title', expected: '500' },
       { sel: '#field-authors', expected: '2000' },
-      { sel: '#field-date', expected: '10' },
-      { sel: '#field-doi', expected: '200' },
+      { sel: '#field-date', expected: '32' }, // room for "Spring 2024", "c. 1850", seasons
+      { sel: '#field-doi', expected: '2048' }, // DOI, ISBN, PMID or a full URL
       { sel: '#field-publisher', expected: '200' },
       { sel: '#field-container', expected: '300' },
       { sel: '#field-volume', expected: '20' },
@@ -1684,7 +1688,7 @@ test.describe('Phase 9 — Projects & Validation', () => {
       { sel: '#manual-title', expected: '500' },
       { sel: '#manual-authors', expected: '2000' },
       { sel: '#manual-year', expected: '4' },
-      { sel: '#manual-doi', expected: '200' },
+      { sel: '#manual-doi', expected: '2048' }, // DOI or a full URL
       { sel: '#manual-volume', expected: '20' },
       { sel: '#manual-issue', expected: '20' },
       { sel: '#manual-pages', expected: '30' },
@@ -2010,9 +2014,17 @@ test.describe('Phase 9B — Latest Features', () => {
 // PHASE 10: Chrome Web Store Screenshots
 // =============================================================================
 
-const SCREENSHOT_DIR = require('path').resolve(__dirname, 'screenshots');
+// Store and help screenshots are made on request only (npm run screenshots, which sets
+// IBID_SCREENSHOTS=1): they open live pages and write into tracked folders, including the
+// help images that ship in the extension. Otherwise screenshots go to test-results/.
+const MAKE_SCREENSHOTS = Boolean(process.env.IBID_SCREENSHOTS);
+const SCREENSHOT_DIR = MAKE_SCREENSHOTS
+  ? require('path').resolve(__dirname, 'screenshots')
+  : require('path').resolve(__dirname, '../../test-results/legacy-screenshots');
+require('fs').mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
 test.describe('Phase 10 — Store Screenshots', () => {
+  test.skip(!MAKE_SCREENSHOTS, 'Store and help screenshots: run with IBID_SCREENSHOTS=1 (npm run screenshots)');
   const NATURE_URL = 'https://www.nature.com/articles/s41586-024-08219-w';
 
   // Helper: take popup screenshot at natural width, then composite onto a webpage background
@@ -2382,8 +2394,8 @@ test.describe('Phase 11 — Resolver & PDF Improvements', () => {
     expect(grantBtn).toBeTruthy();
     const btnText = await grantBtn.textContent();
     // In dev mode, permissions are auto-granted
-    expect(btnText.trim()).toMatch(/Grant|Granted/i);
-    log('Phase 11: API Access', 'Options page has Grant API button', 'PASS', btnText.trim());
+    expect(btnText.trim()).toMatch(/Allow access|Turn off/i);
+    log('Phase 11: API Access', 'Options page has Allow access / Turn off button', 'PASS', btnText.trim());
 
     const statusEl = await page.$('#api-status');
     expect(statusEl).toBeTruthy();
@@ -2553,33 +2565,29 @@ test.describe('Phase 11 — Resolver & PDF Improvements', () => {
     expect(manifest.optional_permissions).toContain('https://arxiv.org/*');
     expect(manifest.optional_host_permissions).toBeUndefined();
     expect(manifest.permissions).not.toContain('sidePanel');
+    // A new permission would hold the Firefox update until each user approves it
+    expect(manifest.permissions).not.toContain('unlimitedStorage');
+    expect(manifest.browser_specific_settings.gecko.id).toBe('ibid@ibid.tools');
+    expect(manifest.browser_specific_settings.gecko.strict_min_version).toBe('115.0');
     expect(manifest.commands['_execute_sidebar_action']).toBeTruthy();
     expect(manifest.commands['_execute_side_panel']).toBeUndefined();
 
     log('Phase 11: Firefox', 'Firefox manifest has correct structure', 'PASS');
   });
 
-  test('11.9 — Service worker has proxyFetch handler', async () => {
-    // Test proxyFetch via message to service worker
+  test('11.9 — Service worker has no general-purpose fetch proxy', async () => {
     const page = await ctx.context.newPage();
     await page.goto(`chrome-extension://${ctx.extensionId}/popup/popup.html`);
     await page.waitForTimeout(1000);
 
-    const result = await page.evaluate(async () => {
-      const res = await chrome.runtime.sendMessage({
-        action: 'proxyFetch',
-        url: 'https://httpbin.org/get',
-        options: { timeout: 5000 },
-      });
-      return res;
-    });
+    const result = await page.evaluate(() => chrome.runtime.sendMessage({
+      action: 'proxyFetch',
+      url: 'https://example.com/',
+    }));
 
-    if (result?.ok) {
-      expect(result.status).toBe(200);
-      log('Phase 11: ProxyFetch', 'proxyFetch handler works', 'PASS');
-    } else {
-      log('Phase 11: ProxyFetch', 'proxyFetch returned error (network issue?)', 'WARN', result?.error);
-    }
+    expect(result?.ok).toBeFalsy();
+    expect(result?.error).toContain('Unknown action');
+    log('Phase 11: ProxyFetch', 'proxyFetch handler removed', 'PASS');
 
     await page.close();
   });

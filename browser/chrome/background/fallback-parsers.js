@@ -162,26 +162,85 @@ export function parseCslJson(input) {
 // BibTeX Serializer (JS fallback)
 // =============================================================================
 
+// The same escaping rules as the engine's serializers (crates/ibid-core/src/serializers)
+
+function bracesBalanced(s) {
+  let depth = 0;
+  for (const c of s) {
+    if (c === '{') depth++;
+    if (c === '}' && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+/** Text for a BibTeX field: & % # _ escaped, $ only when unpaired, braces only when unbalanced. */
+export function bibEscape(value) {
+  const s = String(value);
+  const dollars = (s.match(/(^|[^\\])\$/g) || []).length;
+  const mathsOk = dollars % 2 === 0;
+  const bracesOk = bracesBalanced(s);
+  let out = '';
+  let prev = ' ';
+  let inMath = false;
+  for (const c of s) {
+    const escaped = prev === '\\';
+    if (c === '$' && !escaped) { if (mathsOk) { inMath = !inMath; out += '$'; } else out += '\\$'; }
+    else if ('&%#'.includes(c) && !escaped) out += `\\${c}`;
+    else if (c === '_' && !escaped && !inMath) out += '\\_';
+    else if (c === '{' && !bracesOk) out += '\\textbraceleft{}';
+    else if (c === '}' && !bracesOk) out += '\\textbraceright{}';
+    else if (c === '\r' || c === '\n') out += ' ';
+    else if (!/[\u0000-\u001f\u007f-\u009f]/.test(c)) out += c;
+    prev = c;
+  }
+  const trailing = out.match(/\\*$/)[0].length;
+  if (trailing % 2 === 1) out = `${out.slice(0, -1)}\\textbackslash{}`;
+  return out;
+}
+
+function bibVerbatim(value) {
+  const s = String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+  return bracesBalanced(s) ? s : s.replace(/\{/g, '%7B').replace(/\}/g, '%7D');
+}
+
+function citeKey(id) {
+  const key = String(id ?? '').trim().replace(/[\s,{}()"'#%~=\\]/g, '_');
+  return key.replace(/_/g, '') ? key : 'item';
+}
+
+function suffixLetters(n) {
+  let s = '';
+  for (;;) {
+    s = String.fromCharCode(97 + (n % 26)) + s;
+    if (n < 26) return s;
+    n = Math.floor(n / 26) - 1;
+  }
+}
+
 export function exportBibtex(items) {
+  const used = new Set();
   return items.map(item => {
     const type = revMapBibType(item.type);
-    const key = item.id || 'ref';
+    const base = citeKey(item['citation-key'] || item.id);
+    let key = base;
+    for (let n = 0; used.has(key.toLowerCase()); n++) key = base + suffixLetters(n);
+    used.add(key.toLowerCase());
     const fields = [];
+    const text = (name, v) => { if (v != null && v !== '') fields.push(`  ${name} = {${bibEscape(v)}}`); };
+    const verbatim = (name, v) => { if (v) fields.push(`  ${name} = {${bibVerbatim(v)}}`); };
 
-    if (item.author?.length) fields.push(`  author = {${item.author.map(fmtName).join(' and ')}}`);
-    if (item.title) fields.push(`  title = {${item.title}}`);
-    if (item['container-title']) {
-      fields.push(`  ${item.type === 'chapter' ? 'booktitle' : 'journal'} = {${item['container-title']}}`);
-    }
+    if (item.author?.length) fields.push(`  author = {${item.author.map((a) => (a.literal ? `{${bibEscape(a.literal)}}` : bibEscape(fmtName(a)))).join(' and ')}}`);
+    text('title', item.title);
+    text(item.type === 'chapter' || item.type === 'paper-conference' ? 'booktitle' : 'journal', item['container-title']);
     const year = item.issued?.['date-parts']?.[0]?.[0];
-    if (year) fields.push(`  year = {${year}}`);
-    if (item.volume) fields.push(`  volume = {${item.volume}}`);
-    if (item.issue) fields.push(`  number = {${item.issue}}`);
-    if (item.page) fields.push(`  pages = {${item.page.replace('\u2013', '--')}}`);
-    if (item.publisher) fields.push(`  publisher = {${item.publisher}}`);
-    if (item.DOI) fields.push(`  doi = {${item.DOI}}`);
-    if (item.URL) fields.push(`  url = {${item.URL}}`);
-    if (item.ISBN) fields.push(`  isbn = {${item.ISBN}}`);
+    if (year) fields.push(`  year = {${Number(year) || bibEscape(year)}}`);
+    text('volume', item.volume);
+    text('number', item.issue);
+    if (item.page) text('pages', String(item.page).replace(/\u2013/g, '--'));
+    text('publisher', item.publisher);
+    verbatim('doi', item.DOI);
+    verbatim('url', item.URL);
+    verbatim('isbn', item.ISBN);
 
     return `@${type}{${key},\n${fields.join(',\n')}\n}`;
   }).join('\n\n');
@@ -192,23 +251,25 @@ export function exportBibtex(items) {
 // =============================================================================
 
 export function exportRis(items) {
+  // A line break inside a value would start a new, bogus tag line
+  const one = (v) => String(v).replace(/[\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f]/g, '');
   return items.map(item => {
     const lines = [`TY  - ${revMapRisType(item.type)}`];
-    if (item.author) item.author.forEach(a => lines.push(`AU  - ${fmtName(a)}`));
-    if (item.title) lines.push(`TI  - ${item.title}`);
-    if (item['container-title']) lines.push(`JO  - ${item['container-title']}`);
+    if (item.author) item.author.forEach(a => lines.push(`AU  - ${one(a.literal || fmtName(a))}`));
+    if (item.title) lines.push(`TI  - ${one(item.title)}`);
+    if (item['container-title']) lines.push(`JO  - ${one(item['container-title'])}`);
     const year = item.issued?.['date-parts']?.[0]?.[0];
-    if (year) lines.push(`PY  - ${year}`);
-    if (item.volume) lines.push(`VL  - ${item.volume}`);
-    if (item.issue) lines.push(`IS  - ${item.issue}`);
+    if (year) lines.push(`PY  - ${one(year)}`);
+    if (item.volume) lines.push(`VL  - ${one(item.volume)}`);
+    if (item.issue) lines.push(`IS  - ${one(item.issue)}`);
     if (item.page) {
-      const [sp, ep] = item.page.split('\u2013');
-      lines.push(`SP  - ${sp}`);
-      if (ep) lines.push(`EP  - ${ep}`);
+      const [sp, ep] = String(item.page).split(/[\u2013-]+/);
+      lines.push(`SP  - ${one(sp)}`);
+      if (ep) lines.push(`EP  - ${one(ep)}`);
     }
-    if (item.DOI) lines.push(`DO  - ${item.DOI}`);
-    if (item.URL) lines.push(`UR  - ${item.URL}`);
-    if (item.publisher) lines.push(`PB  - ${item.publisher}`);
+    if (item.DOI) lines.push(`DO  - ${one(item.DOI)}`);
+    if (item.URL) lines.push(`UR  - ${one(item.URL)}`);
+    if (item.publisher) lines.push(`PB  - ${one(item.publisher)}`);
     lines.push('ER  - ');
     return lines.join('\n');
   }).join('\n');
@@ -218,18 +279,25 @@ export function exportRis(items) {
 // CSV Serializer (JS fallback)
 // =============================================================================
 
+/** A CSV cell, quoted when needed, that a spreadsheet won't run as a formula. */
+export function csvCell(value, delimiter = ',') {
+  let s = value == null ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return s.includes(delimiter) || /["\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
 export function exportCsv(items, delimiter = ',') {
   const headers = ['type','title','author','year','container-title','volume','issue','pages','DOI','URL','publisher'];
   let out = headers.join(delimiter) + '\n';
 
   for (const item of items) {
-    const authors = (item.author || []).map(a => a.literal || `${a.family || ''}, ${a.given || ''}`.trim()).join('; ');
-    const year = item.issued?.['date-parts']?.[0]?.[0] || '';
+    const authors = (item.author || []).map(a => a.literal || [a.family, a.given].filter(Boolean).join(', ')).join('; ');
+    const year = item.issued?.['date-parts']?.[0]?.[0] ?? '';
     const row = [
-      item.type || '', item.title || '', authors, year,
-      item['container-title'] || '', item.volume || '', item.issue || '',
-      item.page || '', item.DOI || '', item.URL || '', item.publisher || ''
-    ].map(f => f.toString().includes(delimiter) || f.includes('"') ? `"${f.replace(/"/g, '""')}"` : f);
+      item.type, item.title, authors, year,
+      item['container-title'], item.volume, item.issue,
+      item.page, item.DOI, item.URL, item.publisher,
+    ].map((f) => csvCell(f, delimiter));
     out += row.join(delimiter) + '\n';
   }
   return out;

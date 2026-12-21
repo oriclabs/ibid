@@ -1,0 +1,9 @@
+# Deploy: cd website/redirect && npx wrangler@4 deploy
+name = "ibid-tools-redirect"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [
+  { pattern = "ibid.tools/*", zone_name = "ibid.tools" },
+  { pattern = "www.ibid.tools/*", zone_name = "ibid.tools" },
+]

@@ -97,20 +97,29 @@ if (!window.__ibidPdfExtractorLoaded) {
       const xmpEnd = xmpChunk.indexOf('</x:xmpmeta>');
       if (xmpStart > -1 && xmpEnd > xmpStart) {
         const xmp = xmpChunk.substring(xmpStart, xmpEnd + 13);
-        const xmpTag = (tag) => {
-          const m = xmp.match(new RegExp(`<${tag}[^>]*>([^<]+)</${tag}>`, 'i'));
-          return m ? m[1].trim() : null;
+        // The values of one property. dc:title, dc:creator and dc:description hold a list
+        // (<rdf:Alt>, <rdf:Seq> or <rdf:Bag> of <rdf:li>); prism:doi and the like hold plain
+        // text. Only the <rdf:li> inside this property count, never those of another one.
+        const xmpValues = (tag) => {
+          const values = [];
+          const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'gi');
+          for (const [, inner] of xmp.matchAll(re)) {
+            const items = [...inner.matchAll(/<rdf:li(\s[^>]*)?>([\s\S]*?)<\/rdf:li>/gi)];
+            if (items.length) {
+              // A language alternative lists the default language first
+              items.sort((a, b) => /xml:lang=["']x-default["']/i.test(b[1] || '') - /xml:lang=["']x-default["']/i.test(a[1] || ''));
+              for (const item of items) values.push(xmlText(item[2]));
+            } else {
+              values.push(xmlText(inner));
+            }
+          }
+          return values.filter(Boolean);
         };
-        const xmpAll = (tag) => {
-          const re = new RegExp(`<${tag}[^>]*>([^<]+)</${tag}>`, 'gi');
-          const results = []; let m;
-          while ((m = re.exec(xmp))) results.push(m[1].trim());
-          return results;
-        };
+        const xmpTag = (tag) => xmpValues(tag)[0] || null;
         // dc:title, dc:creator, dc:description, dc:date, prism:doi, prism:publicationName
-        if (!info.Title) info.Title = xmpTag('dc:title') || xmpTag('rdf:li');
+        if (!info.Title) info.Title = xmpTag('dc:title');
         if (!info.Author) {
-          const creators = xmpAll('dc:creator') .length ? xmpAll('dc:creator') : xmpAll('rdf:li');
+          const creators = xmpValues('dc:creator');
           if (creators.length) info.Author = creators.join('; ');
         }
         if (!info.Subject) info.Subject = xmpTag('dc:description');
@@ -134,14 +143,15 @@ if (!window.__ibidPdfExtractorLoaded) {
       // Search first 32KB for DOI, ISBN patterns
       const textChunk = new TextDecoder('latin1').decode(bytes.slice(0, 32768));
 
-      // DOI
-      const doiMatch = textChunk.match(/10\.\d{4,}\/[^\s)<>\]"]{3,80}/);
+      // DOI, unless the XMP already gave one: the first DOI-like text in the file can as
+      // easily be a cited work's
+      const doiMatch = info.DOI ? null : textChunk.match(/10\.\d{4,}\/[^\s)<>\]"]{3,80}/);
       if (doiMatch) {
         info.DOI = doiMatch[0].replace(/[.,;:)\]}>]+$/, '');
       }
 
-      // ISBN-13 (978/979 prefix)
-      const isbn13Match = textChunk.match(/(?:ISBN[\s:-]*1?3?[\s:-]*)?(97[89][\s-]?\d[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d)/i);
+      // ISBN-13 (978/979 prefix), unless the XMP already gave one
+      const isbn13Match = info.ISBN ? null : textChunk.match(/(?:ISBN[\s:-]*1?3?[\s:-]*)?(97[89][\s-]?\d[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d)/i);
       if (isbn13Match) {
         info.ISBN = isbn13Match[1].replace(/[\s-]/g, '');
       }
@@ -155,6 +165,49 @@ if (!window.__ibidPdfExtractorLoaded) {
       }
 
       return info;
+    }
+
+    /** Text of an XML fragment: tags removed, entities decoded, spaces collapsed. */
+    // Larger PDFs aren't read whole; the same limit as the service worker's
+    const MAX_PDF_BYTES = 50 * 1024 * 1024;
+    // Sent in parts: one message must stay well under the browser's 64 MB message limit
+    const PDF_PART_BYTES = 8 * 1024 * 1024;
+
+    function toBase64(bytes) {
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(binary);
+    }
+
+    /** Hand the PDF's bytes to the service worker for its text; its answer, or an error. */
+    async function sendPdfBytes(bytes) {
+      const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      const parts = Math.max(1, Math.ceil(bytes.length / PDF_PART_BYTES));
+      let answer;
+      for (let part = 0; part < parts; part++) {
+        answer = await chrome.runtime.sendMessage({
+          action: 'extractPdfText', id, part, parts, size: bytes.length,
+          data: toBase64(bytes.subarray(part * PDF_PART_BYTES, (part + 1) * PDF_PART_BYTES)),
+        });
+        if (!answer || answer.error) return answer;
+      }
+      return answer;
+    }
+
+    /** The character for a numeric entity, or the entity as written when it names none. */
+    function codePoint(n, original) {
+      return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : original;
+    }
+
+    function xmlText(s) {
+      return String(s || '')
+        .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&#x([0-9a-f]+);/gi, (m, h) => codePoint(parseInt(h, 16), m))
+        .replace(/&#(\d+);/g, (m, d) => codePoint(parseInt(d, 10), m))
+        .replace(/&(lt|gt|quot|apos|amp);/g, (_, e) => ({ lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' })[e])
+        .replace(/\s+/g, ' ')
+        .trim();
     }
 
     function cleanPdfString(s) {
@@ -342,8 +395,10 @@ if (!window.__ibidPdfExtractorLoaded) {
         const contentType = res.headers.get('content-type') || '';
         // If we got HTML back instead of PDF (pdf.js viewer), skip binary parsing
         if (contentType.includes('text/html')) throw new Error('Got HTML, not PDF binary');
-        const buffer = await res.arrayBuffer();
-        const bytes = new Uint8Array(buffer);
+        // A very large PDF isn't read whole: what the header text gave is kept
+        if (Number(res.headers.get('content-length')) > MAX_PDF_BYTES) throw new Error('PDF too large to scan');
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.length > MAX_PDF_BYTES) throw new Error('PDF too large to scan');
         const info = parsePdfInfo(bytes);
 
           if (info.Title && !meta.title) meta.title = info.Title;
@@ -374,10 +429,8 @@ if (!window.__ibidPdfExtractorLoaded) {
 
           // 5. Try Rust WASM pdf-extract for full text extraction
           try {
-            const textResult = await chrome.runtime.sendMessage({
-              action: 'extractPdfText',
-              url: window.location.href,
-            });
+            // The bytes just downloaded go to the engine, so the PDF isn't downloaded twice
+            const textResult = await sendPdfBytes(bytes);
             if (textResult?.text) {
               const fullText = textResult.text;
 
@@ -466,7 +519,9 @@ if (!window.__ibidPdfExtractorLoaded) {
           if (articleResult?.meta) {
             const am = articleResult.meta;
             if (am.title && (!meta.title || meta.title.length < 30)) meta.title = am.title;
-            if (am.authors?.length > (meta.author?.length || 0)) {
+            if (am.author?.length > (meta.author?.length || 0)) {
+              meta.author = am.author;
+            } else if (am.authors?.length > (meta.author?.length || 0)) {
               meta.author = am.authors.map(n => parseAuthorsString(n)[0] || { literal: n });
             }
             if (am.journal) meta['container-title'] = am.journal;

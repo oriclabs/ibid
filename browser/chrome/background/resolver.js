@@ -9,6 +9,28 @@
 
 const REQUEST_TIMEOUT = 15000;
 
+// These services are only contacted once the user has granted the optional permission.
+// A missing host permission doesn't stop a request being sent (it can only block reading
+// the reply), so it has to be checked here.
+const OPTIONAL_HOSTS = new Set([
+  'arxiv.org',
+  'export.arxiv.org',
+  'api.semanticscholar.org',
+  'en.wikipedia.org',
+  'doi.org',
+]);
+
+// Crossref and Wikipedia ask API clients to say who they are and how to reach them
+const USER_AGENT = `Ibid/${globalThis.chrome?.runtime?.getManifest?.().version || '0'} (citation-manager; mailto:support@ibid.tools)`;
+
+export const NEEDS_ACCESS_MESSAGE = 'needs Scholarly API access. You can grant it in Settings.';
+
+async function assertHostAllowed(host, context) {
+  if (!OPTIONAL_HOSTS.has(host)) return;
+  const granted = await globalThis.IbidUtils.hasScholarlyAccess([`https://${host}/*`]);
+  if (!granted) throw new Error(`${context || host} ${NEEDS_ACCESS_MESSAGE}`);
+}
+
 // ---------------------------------------------------------------------------
 // Request queue — rate-limited, sequential per host
 // ---------------------------------------------------------------------------
@@ -18,6 +40,7 @@ const _lastCall = {};   // host → timestamp
 
 async function queuedFetch(url, options = {}, context = '', minDelay = 200) {
   const host = new URL(url).hostname;
+  await assertHostAllowed(host, context);
 
   // Chain requests per host
   const prev = _queues[host] || Promise.resolve();
@@ -94,13 +117,57 @@ export async function resolveDoi(doi) {
   return tryResolvers([
     { name: 'OpenAlex', fn: () => resolveDoiViaOpenAlex(doi) },
     { name: 'CrossRef', fn: () => resolveDoiViaCrossRef(doi) },
+    // DOIs registered elsewhere (DataCite, mEDRA, JaLC), when doi.org access is allowed
+    { name: 'doi.org', fn: () => resolveDoiByContentNegotiation(doi) },
   ]);
+}
+
+/**
+ * Ask doi.org for the DOI's record as CSL-JSON. The registration agency (Crossref, DataCite,
+ * …) answers. Returns null without doi.org access, so the other sources' error is shown.
+ */
+export async function resolveDoiByContentNegotiation(doi) {
+  if (!(await globalThis.IbidUtils.hasScholarlyAccess(['https://doi.org/*']))) return null;
+  const path = String(doi).split('/').map(encodeURIComponent).join('/');
+  const res = await queuedFetch(`https://doi.org/${path}`,
+    { headers: { Accept: 'application/vnd.citationstyles.csl+json' } }, 'doi.org');
+  if (!/json/i.test(res.headers.get('content-type') || '')) return null;
+  const item = await res.json();
+  if (!item || typeof item !== 'object' || !item.title) return null;
+  // A field can be a string, a number (volume, issue) or a list of either. Empty values
+  // ("", [], [""]) are missing, not the text "null"; 0 is a real value.
+  const present = (x) => (typeof x === 'string' ? x.trim() !== '' : typeof x === 'number' && Number.isFinite(x));
+  const one = (v) => (Array.isArray(v) ? v.find(present) : v);
+  const text = (v) => { const x = one(v); return present(x) ? String(x).trim() : null; };
+  const names = (list) => (Array.isArray(list) ? list : [])
+    .map((a) => (a?.family || a?.given ? { family: a.family || null, given: a.given || null }
+      : a?.literal || a?.name ? { literal: a.literal || a.name } : null))
+    .filter(Boolean);
+  const parts = item.issued?.['date-parts']?.[0] || item.published?.['date-parts']?.[0];
+  return {
+    type: globalThis.IbidUtils.normalizeType(item.type) || 'article',
+    title: text(item.title),
+    author: names(item.author),
+    ...(names(item.editor).length ? { editor: names(item.editor) } : {}),
+    issued: Array.isArray(parts) && parts[0] ? { 'date-parts': [parts.map(Number)] } : null,
+    'container-title': text(item['container-title']),
+    volume: text(item.volume),
+    issue: text(item.issue),
+    page: text(item.page),
+    publisher: text(item.publisher),
+    DOI: text(item.DOI) || doi,
+    ISSN: text(item.ISSN),
+    ISBN: text(item.ISBN),
+    URL: text(item.URL) || `https://doi.org/${doi}`,
+    language: text(item.language),
+    _source: 'doi.org',
+  };
 }
 
 async function resolveDoiViaOpenAlex(doi) {
   const res = await queuedFetch(
     `https://api.openalex.org/works/doi:${encodeURIComponent(doi)}`,
-    { headers: { 'User-Agent': 'Ibid/0.1.0 (citation-manager; mailto:support@ibid.tools)' } },
+    { headers: { 'User-Agent': USER_AGENT } },
     'OpenAlex'
   );
 
@@ -168,7 +235,7 @@ function mapOpenAlexType(type) {
 async function resolveDoiViaCrossRef(doi) {
   const res = await queuedFetch(
     `https://api.crossref.org/works/${encodeURIComponent(doi)}`,
-    { headers: { 'User-Agent': 'Ibid/0.1.0 (citation-manager; mailto:support@ibid.tools)' } },
+    { headers: { 'User-Agent': USER_AGENT } },
     'CrossRef'
   );
 
@@ -301,20 +368,37 @@ export async function resolvePmid(pmid) {
   pmid = pmid.replace(/^pmid:\s*/i, '').trim();
   if (!pmid.match(/^\d+$/)) throw new Error('Invalid PMID format');
 
+  return tryResolvers([
+    // E-utilities allows requests from extensions (Access-Control-Allow-Origin: *), so it
+    // works in every browser without an extra permission.
+    { name: 'NCBI E-utilities', fn: () => resolvePmidViaEsummary(pmid) },
+    // The citation exporter sends no CORS header, so only Firefox (with its declared host
+    // permission) can read it. Kept as a second source there.
+    { name: 'NCBI citation exporter', fn: () => resolvePmidViaCtxp(pmid) },
+  ]);
+}
+
+async function resolvePmidViaEsummary(pmid) {
+  const res = await queuedFetch(
+    `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&retmode=json&id=${pmid}`,
+    {},
+    'NCBI/PubMed'
+  );
+  const data = await res.json();
+  const item = globalThis.IbidUtils.pubmedSummaryToCsl(data?.result?.[pmid], pmid);
+  if (!item) throw new Error('NCBI: PMID not found');
+  return { ...item, _source: 'ncbi' };
+}
+
+async function resolvePmidViaCtxp(pmid) {
   const res = await queuedFetch(
     `https://api.ncbi.nlm.nih.gov/lit/ctxp/v1/pubmed/?format=csl&id=${pmid}`,
     {},
     'NCBI/PubMed'
   );
-
   const item = await res.json();
   if (!item || item.error) throw new Error('NCBI: PMID not found');
-
-  // NCBI returns CSL-JSON directly
-  return {
-    ...item,
-    _source: 'ncbi',
-  };
+  return { ...item, _source: 'ncbi' };
 }
 
 // ---------------------------------------------------------------------------
@@ -512,12 +596,12 @@ export async function resolveUrl(url) {
 }
 
 // Search by title on OpenAlex — useful when we have a title but no DOI
-export async function resolveByTitle(title) {
+export async function resolveByTitle(title, { strict = false } = {}) {
   if (!title || title.length < 10) throw new Error('Title too short to search');
 
   const res = await queuedFetch(
     `https://api.openalex.org/works?search=${encodeURIComponent(title)}&per_page=1`,
-    { headers: { 'User-Agent': 'Ibid/0.1.0 (citation-manager; mailto:support@ibid.tools)' } },
+    { headers: { 'User-Agent': USER_AGENT } },
     'OpenAlex search'
   );
 
@@ -526,8 +610,10 @@ export async function resolveByTitle(title) {
   if (!item || !item.title) throw new Error('OpenAlex: No results for this title');
 
   // Verify title similarity (avoid false matches)
+  // Automatic lookups run on any page, so they need a near-exact match. Otherwise an
+  // ordinary web page can pick up the details of an unrelated paper.
   const similarity = titleSimilarity(title, item.title);
-  if (similarity < 0.6) throw new Error('OpenAlex: No close title match found');
+  if (similarity < (strict ? 0.9 : 0.6)) throw new Error('OpenAlex: No close title match found');
 
   // If the result points to arXiv, fetch the abstract page for reliable author data
   const landingUrl = item.primary_location?.landing_page_url || '';
@@ -614,19 +700,56 @@ export async function resolveByTitle(title) {
   };
 }
 
-function titleSimilarity(a, b) {
-  // Simple word overlap ratio
-  const wa = new Set(a.toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/));
-  const wb = new Set(b.toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/));
+// Scripts written without spaces between words. Their text is compared as pairs of
+// characters, because one run of them is a whole phrase, not a word.
+const UNSPACED_CHAR = '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}\\u30FC]';
+const UNSPACED_SCRIPT = new RegExp(`${UNSPACED_CHAR}+`, 'gu');
+// Punctuation next to such text separates phrases there (：、。), so it counts as a space
+const UNSPACED_PUNCTUATION = new RegExp(`(?<=${UNSPACED_CHAR})[^\\p{L}\\p{M}\\p{N}\\s]+|[^\\p{L}\\p{M}\\p{N}\\s]+(?=${UNSPACED_CHAR})`, 'gu');
+
+/** The words of a title (and character pairs for unspaced scripts), for comparing titles. */
+function titleTokens(title) {
+  const folded = String(title || '')
+    .normalize('NFKD')                         // full-width forms, ligatures; splits off accents
+    .replace(/(?<=\p{Script=Latin})\p{M}+/gu, '') // é → e, ü → u (Latin letters only)
+    .normalize('NFC')                          // put other scripts back together (Hangul, kana)
+    .toLowerCase()
+    .replace(UNSPACED_PUNCTUATION, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, '');   // other punctuation goes, as before ("don't" → "dont")
+  const tokens = new Set();
+  for (const word of folded.split(/\s+/)) {
+    if (!word) continue;
+    // Spaced text stays whole words; each unspaced run becomes overlapping pairs
+    const rest = word.replace(UNSPACED_SCRIPT, (run) => {
+      const chars = [...run];
+      if (chars.length === 1) tokens.add(run);
+      for (let i = 0; i < chars.length - 1; i++) tokens.add(chars[i] + chars[i + 1]);
+      return ' ';
+    });
+    for (const part of rest.split(' ')) if (part) tokens.add(part);
+  }
+  return tokens;
+}
+
+/** Share of tokens two titles have in common (0–1). A title with nothing to compare scores 0. */
+export function titleSimilarity(a, b) {
+  const wa = titleTokens(a);
+  const wb = titleTokens(b);
+  if (!wa.size || !wb.size) return 0;
   let overlap = 0;
   for (const w of wa) if (wb.has(w)) overlap++;
   return overlap / Math.max(wa.size, wb.size);
 }
 
 async function resolveUrlViaCitoid(url) {
+  // Never send local or intranet addresses to an outside service
+  if (!globalThis.IbidUtils.isPublicWebUrl(url)) return null;
+  const shared = globalThis.IbidUtils.shareableUrl(url);
+  if (!shared) return null;
+
   const res = await queuedFetch(
-    `https://en.wikipedia.org/api/rest_v1/data/citation/zotero/${encodeURIComponent(url)}`,
-    { headers: { 'Api-User-Agent': 'Ibid/0.1.0 (citation-manager; mailto:support@ibid.tools)', 'Accept': 'application/json' } },
+    `https://en.wikipedia.org/api/rest_v1/data/citation/zotero/${encodeURIComponent(shared)}`,
+    { headers: { 'Api-User-Agent': USER_AGENT, 'Accept': 'application/json' } },
     'Citoid',
     500 // rate limit: 500ms between requests
   );
@@ -688,15 +811,19 @@ async function resolveUrlViaCitoid(url) {
 
 function parseFuzzyDate(str) {
   if (!str) return null;
+  str = String(str).trim();
+
+  // "2023-05-15" or "2023/05/15"
+  const iso = str.match(/^(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?/);
+  if (iso) return { 'date-parts': [[iso[1], iso[2], iso[3]].filter(Boolean).map(Number)] };
 
   // "2023" or "January 2023" or "Jan 15, 2023" etc.
   const yearMatch = str.match(/\b(1[5-9]\d{2}|2\d{3})\b/);
   if (!yearMatch) return { literal: str };
 
   const year = parseInt(yearMatch[1]);
-  const months = ['january','february','march','april','may','june',
-    'july','august','september','october','november','december'];
-  const monthMatch = str.toLowerCase().match(new RegExp(`(${months.join('|')})`));
+  const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  const monthMatch = str.toLowerCase().match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/);
   const month = monthMatch ? months.indexOf(monthMatch[1]) + 1 : null;
 
   const dayMatch = str.match(/\b(\d{1,2})\b/);

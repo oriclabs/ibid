@@ -1,0 +1,6 @@
+# Old store packages stay in the checkout (the upgrade test installs 0.1.0) but out of
+# source archives, such as the one sent to Firefox reviewers.
+browser/dist/** export-ignore
+
+# Shell scripts run with bash, which needs Unix line endings even in a Windows checkout
+*.sh text eol=lf

@@ -3,18 +3,10 @@ document.getElementById('btn-start').addEventListener('click', () => {
 });
 
 // Optional scholarly API permissions
-const SCHOLARLY_ORIGINS = [
-  'https://arxiv.org/*',
-  'https://export.arxiv.org/*',
-  'https://api.semanticscholar.org/*',
-  'https://en.wikipedia.org/*',
-  'https://doi.org/*',
-];
-
 const grantBtn = document.getElementById('btn-grant-api');
 if (grantBtn) {
   // Check if already granted
-  chrome.permissions.contains({ origins: SCHOLARLY_ORIGINS }, (granted) => {
+  IbidUtils.hasScholarlyAccess().then((granted) => {
     if (granted) {
       grantBtn.textContent = 'Access granted';
       grantBtn.disabled = true;
@@ -23,7 +15,7 @@ if (grantBtn) {
   });
 
   grantBtn.addEventListener('click', async () => {
-    const granted = await chrome.permissions.request({ origins: SCHOLARLY_ORIGINS });
+    const granted = await IbidUtils.requestScholarlyAccess();
     if (granted) {
       grantBtn.textContent = 'Access granted';
       grantBtn.disabled = true;

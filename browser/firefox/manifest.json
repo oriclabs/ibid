@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Ibid — Citation Manager",
-  "version": "0.1.0",
-  "description": "Privacy-first citation manager. One-click citations in APA, MLA, Chicago, Harvard & 2,600+ styles. No account needed.",
+  "version": "0.2.0",
+  "description": "Cite web pages, articles and books in any style, and keep your sources organized in a library in your browser. No account needed.",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -39,31 +39,19 @@
   "commands": {
     "cite-page": {
       "suggested_key": {
-        "default": "Ctrl+Shift+C",
-        "mac": "Command+Shift+C"
+        "default": "Alt+Shift+C",
+        "mac": "Alt+Shift+C"
       },
       "description": "Cite current page"
     },
     "_execute_sidebar_action": {
       "suggested_key": {
-        "default": "Ctrl+Shift+S",
-        "mac": "Command+Shift+S"
+        "default": "Alt+Shift+L",
+        "mac": "Alt+Shift+L"
       },
-      "description": "Open side panel"
+      "description": "Open your library in the side panel"
     }
   },
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "wasm/ibid_core_bg.wasm",
-        "wasm/ibid_core.js",
-        "styles/csl/*.csl"
-      ],
-      "matches": [
-        "<all_urls>"
-      ]
-    }
-  ],
   "host_permissions": [
     "https://api.crossref.org/*",
     "https://api.openalex.org/*",
@@ -99,7 +87,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "ibid@ibid.tools",
-      "strict_min_version": "109.0",
+      "strict_min_version": "115.0",
       "data_collection_permissions": {
         "required": [
           "none"

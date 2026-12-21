@@ -46,12 +46,10 @@ pub fn parse_ris(input: &str) -> ParseResult {
             continue;
         }
 
+        // Bytes 2-4 are ASCII, so bytes 2 and 5 always start a character: slicing there is
+        // safe even when the tag or value holds non-ASCII text.
         let tag = line[..2].trim().to_uppercase();
-        let value = if line.len() > 6 {
-            line[6..].trim().to_string()
-        } else {
-            String::new()
-        };
+        let value = line[5..].trim().to_string();
 
         match tag.as_str() {
             "TY" => {

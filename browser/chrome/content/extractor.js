@@ -8,6 +8,9 @@ window.__ibidExtractorLoaded = true;
 (() => {
   'use strict';
 
+  /** Text with invisible formatting characters removed and whitespace collapsed. */
+  const strip = (s) => String(s || '').replace(/[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu, '').replace(/\s+/g, ' ').trim();
+
   // -------------------------------------------------------------------------
   // Metadata extraction
   // -------------------------------------------------------------------------
@@ -73,64 +76,98 @@ window.__ibidExtractorLoaded = true;
   // JSON-LD
   // -------------------------------------------------------------------------
 
+  // Most specific first: a page usually has a WebPage node and an Article node, and the
+  // Article node describes what is being cited
+  const JSON_LD_TYPES = [
+    'ScholarlyArticle', 'MedicalScholarlyArticle', 'NewsArticle', 'ReportageNewsArticle',
+    'AnalysisNewsArticle', 'BlogPosting', 'TechArticle', 'Article', 'WebPage',
+  ];
+  const JSON_LD_CSL_TYPE = {
+    ScholarlyArticle: 'article-journal', MedicalScholarlyArticle: 'article-journal',
+    NewsArticle: 'article-newspaper', ReportageNewsArticle: 'article-newspaper',
+    AnalysisNewsArticle: 'article-newspaper', BlogPosting: 'post-weblog',
+  };
+
   function extractJsonLd(meta) {
-    const scripts = document.querySelectorAll(
-      'script[type="application/ld+json"]'
-    );
-    for (const script of scripts) {
+    // Every node from every block. A block can hold one object, a list, or a @graph
+    const nodes = [];
+    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
       try {
-        let data = JSON.parse(script.textContent);
-        if (Array.isArray(data)) data = data[0];
-        if (data['@graph']) data = data['@graph'][0];
-
-        const type = data['@type'];
-        if (
-          type === 'ScholarlyArticle' ||
-          type === 'Article' ||
-          type === 'NewsArticle' ||
-          type === 'BlogPosting' ||
-          type === 'WebPage'
-        ) {
-          meta.title = meta.title || data.headline || data.name;
-          meta['container-title'] =
-            meta['container-title'] ||
-            data.publisher?.name ||
-            data.isPartOf?.name;
-          meta.DOI = meta.DOI || data.sameAs?.match?.(/10\.\d{4,}/)?.[0];
-
-          if (data.datePublished) {
-            meta.issued = meta.issued || parseDate(data.datePublished);
-          }
-
-          if (data.author) {
-            const authors = Array.isArray(data.author)
-              ? data.author
-              : [data.author];
-            for (const a of authors) {
-              if (typeof a === 'string') {
-                meta.author.push(parseName(a));
-              } else if (a.name) {
-                meta.author.push(parseName(a.name));
-              } else if (a.givenName || a.familyName) {
-                meta.author.push({
-                  given: a.givenName || null,
-                  family: a.familyName || null,
-                });
-              }
-            }
-          }
-
-          if (data.description) {
-            meta.abstract = meta.abstract || data.description;
-          }
-
-          // Detect source type from schema type
-          if (type === 'ScholarlyArticle') meta.type = 'article-journal';
-          else if (type === 'NewsArticle') meta.type = 'article-newspaper';
-          else if (type === 'BlogPosting') meta.type = 'post-weblog';
-        }
+        const collect = (n) => {
+          if (Array.isArray(n)) { n.forEach(collect); return; }
+          if (!n || typeof n !== 'object') return;
+          nodes.push(n);
+          if (n['@graph']) collect(n['@graph']);
+        };
+        collect(JSON.parse(script.textContent));
       } catch (e) {
         // Ignore malformed JSON-LD
+      }
+    }
+    if (!nodes.length) return;
+
+    // Nodes often point at each other ({"@id": "#author"}) instead of repeating themselves
+    const byId = new Map();
+    for (const n of nodes) if (typeof n['@id'] === 'string' && Object.keys(n).length > 1) byId.set(n['@id'], n);
+    const resolve = (v) => (v && typeof v === 'object' && !Array.isArray(v) && v['@id'] && Object.keys(v).length === 1
+      ? byId.get(v['@id']) || v : v);
+    const list = (v) => [].concat(v ?? []).map(resolve).filter(Boolean);
+    const typesOf = (n) => [].concat(n?.['@type'] || []);
+    const rank = (n) => {
+      const ranks = typesOf(n).map((t) => JSON_LD_TYPES.indexOf(t)).filter((i) => i >= 0);
+      return ranks.length ? Math.min(...ranks) : -1;
+    };
+
+    const candidates = nodes.filter((n) => rank(n) >= 0).sort((a, b) => rank(a) - rank(b));
+    let typeSet = false;
+    for (const data of candidates) {
+      const type = JSON_LD_TYPES[rank(data)];
+      const isPage = type === 'WebPage';
+      const title = data.headline || data.name;
+      if (typeof title === 'string') meta.title = meta.title || title;
+
+      // The journal, volume and issue sit up the isPartOf chain (issue → volume → periodical)
+      let part = resolve(data.isPartOf);
+      for (let depth = 0; part && typeof part === 'object' && depth < 4; depth++) {
+        const t = typesOf(part);
+        if (t.includes('PublicationIssue') && part.issueNumber != null) meta.issue = meta.issue || String(part.issueNumber);
+        if (t.includes('PublicationVolume') && part.volumeNumber != null) meta.volume = meta.volume || String(part.volumeNumber);
+        if ((t.includes('Periodical') || t.includes('Newspaper')) && typeof part.name === 'string') {
+          meta['container-title'] = meta['container-title'] || part.name;
+        }
+        part = resolve(part.isPartOf);
+      }
+      const publisher = list(data.publisher)[0];
+      if (!isPage && typeof publisher?.name === 'string') {
+        meta['container-title'] = meta['container-title'] || publisher.name;
+      }
+
+      const doiSources = [].concat(data.sameAs || [], data.identifier || [], data.url || [])
+        .map((v) => (typeof v === 'string' ? v : v?.value || ''))
+        .join(' ');
+      const doiMatch = doiSources.match(/10\.\d{4,}\/[^\s"'<>]+/);
+      if (doiMatch) meta.DOI = meta.DOI || doiMatch[0].replace(/[.,;:)\]}>]+$/, '');
+
+      if (data.datePublished) meta.issued = meta.issued || parseDate(data.datePublished);
+
+      // Several nodes can describe the same work, so only take authors once
+      if (meta.author.length === 0) {
+        for (const a of list(data.author)) {
+          if (typeof a === 'string') meta.author.push(parseName(a));
+          else if (a.givenName || a.familyName) {
+            meta.author.push({ given: a.givenName || null, family: a.familyName || null });
+          } else if (typeof a.name === 'string') {
+            meta.author.push(typesOf(a).includes('Organization') ? { literal: a.name } : parseName(a.name));
+          }
+        }
+      }
+
+      if (typeof data.description === 'string') meta.abstract = meta.abstract || data.description;
+
+      // Detect source type from schema type (the most specific node decides)
+      if (JSON_LD_CSL_TYPE[type] && !typeSet) {
+        meta.type = JSON_LD_CSL_TYPE[type];
+        typeSet = true;
       }
     }
   }
@@ -483,7 +520,7 @@ window.__ibidExtractorLoaded = true;
     if (meta.type === 'webpage') {
       const ogType = getMeta('og:type', 'property');
       if (ogType === 'book' || ogType === 'books.book') meta.type = 'book';
-      else if (ogType === 'video.movie' || ogType === 'video.other') meta.type = 'motion_picture';
+      else if (ogType === 'video.movie' || ogType === 'video.other') meta.type = 'motion-picture';
       else if (ogType === 'music.song') meta.type = 'song';
 
       const isbnMeta = getMeta('book:isbn') || getMeta('isbn') || getMeta('citation_isbn');
@@ -505,7 +542,6 @@ window.__ibidExtractorLoaded = true;
     }
 
     // --- DOM key-value extraction (last resort, fills gaps for any type) ---
-    const strip = (s) => (s || '').replace(/[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu, '').replace(/\s+/g, ' ').trim();
 
     const v = (key) => {
       const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'HEAD', 'META', 'LINK', 'TITLE']);
@@ -674,9 +710,17 @@ window.__ibidExtractorLoaded = true;
   // Site-specific extractors
   // -------------------------------------------------------------------------
 
+  // www.amazon.com, smile.amazon.co.uk, amazon.de, amazon.com.au … (not aws.amazon.com)
+  const AMAZON_STORE_HOST = /^(?:(?:www|smile|m)\.)?amazon\.(?:com|ca|cn|de|es|fr|in|it|nl|pl|se|sg|ae|sa|eg|co\.uk|co\.jp|com\.au|com\.br|com\.mx|com\.tr|com\.be)$/;
+
   function extractSiteSpecific(meta) {
     const host = window.location.hostname.toLowerCase();
+    const path = window.location.pathname || '/';
     const url = window.location.href;
+    // A site section (host + path prefix), e.g. cambridge.org/core. The hostname alone never
+    // contains a '/', so these can't go in the host patterns below.
+    const onSection = (domain, prefix) => (host === domain || host.endsWith('.' + domain)) &&
+      (path === prefix || path.startsWith(prefix + '/'));
 
     // --- Type detection from known academic/book hosts (no content parsing) ---
     const academicHosts = [
@@ -689,7 +733,8 @@ window.__ibidExtractorLoaded = true;
     }
     if (host.includes('ssrn.com') && meta.type === 'webpage') meta.type = 'report';
     if (host.includes('arxiv.org') && meta.type === 'webpage') meta.type = 'article';
-    if (host.includes('amazon.') && meta.type === 'webpage') meta.type = 'book';
+    // Amazon's shops only: aws.amazon.com, docs.aws.amazon.com and the like are not books
+    if (AMAZON_STORE_HOST.test(host) && meta.type === 'webpage') meta.type = 'book';
     if ((host.includes('openlibrary.org') || host.includes('isbnsearch.org') ||
          host.includes('worldcat.org') || host.includes('goodreads.com') ||
          host.includes('books.google')) && meta.type === 'webpage') {
@@ -699,8 +744,8 @@ window.__ibidExtractorLoaded = true;
     // Generic academic journal hosting patterns — auto-detect as journal article
     // Covers: ASM journals, ACS pubs, Oxford Academic, Cambridge UP, SAGE, BMJ, Frontiers, MDPI, etc.
     if (meta.type === 'webpage') {
-      const journalHostPattern = /\b(journals\.|journal\.|asm\.org|acs\.org|pubs\.acs|academic\.oup|cambridge\.org\/core|sagepub\.com|bmj\.com|frontiersin\.org|mdpi\.com|plos\.org|biomedcentral\.com|nature\.com|cell\.com|thelancet\.com|nejm\.org|annualreviews\.org|karger\.com|degruyter\.com|emerald\.com|ingentaconnect|muse\.jhu\.edu|projecteuclid|iopscience\.iop|royalsocietypublishing|pnas\.org|science\.org|aaas\.org)\b/;
-      if (journalHostPattern.test(host)) {
+      const journalHostPattern = /\b(journals\.|journal\.|asm\.org|acs\.org|pubs\.acs|academic\.oup|sagepub\.com|bmj\.com|frontiersin\.org|mdpi\.com|plos\.org|biomedcentral\.com|nature\.com|cell\.com|thelancet\.com|nejm\.org|annualreviews\.org|karger\.com|degruyter\.com|emerald\.com|ingentaconnect|muse\.jhu\.edu|projecteuclid|iopscience\.iop|royalsocietypublishing|pnas\.org|science\.org|aaas\.org)\b/;
+      if (journalHostPattern.test(host) || onSection('cambridge.org', '/core')) {
         meta.type = 'article-journal';
       }
     }
@@ -711,7 +756,8 @@ window.__ibidExtractorLoaded = true;
     }
 
     // News sites — set type to newspaper
-    if (/\b(nytimes|washingtonpost|theguardian|bbc\.com\/news|reuters|apnews|cnn\.com)\b/.test(host)) {
+    if (/\b(nytimes|washingtonpost|theguardian|reuters|apnews|cnn\.com)\b/.test(host) ||
+        onSection('bbc.com', '/news') || onSection('bbc.co.uk', '/news')) {
       if (meta.type === 'webpage' || meta.type === 'article') meta.type = 'article-newspaper';
     }
   }
@@ -721,13 +767,17 @@ window.__ibidExtractorLoaded = true;
   // -------------------------------------------------------------------------
 
   function extractWithNER(meta) {
-    // Only run if author is still missing
-    if (meta.author.length > 0) return;
+    // Fills only what is still missing: the author and the date are looked for separately
+    if (meta.author.length > 0 && meta.issued) return;
 
-    // Try to find author from visible page text using patterns
     const bodyText = document.body?.innerText || '';
     if (!bodyText || bodyText.length < 50) return;
 
+    if (meta.author.length === 0) extractBylineAuthors(meta, bodyText);
+    if (!meta.issued) extractTextDate(meta, bodyText);
+  }
+
+  function extractBylineAuthors(meta, bodyText) {
     // Look for "By FirstName LastName" patterns in first 2000 chars
     const headerText = bodyText.slice(0, 2000);
 
@@ -750,26 +800,25 @@ window.__ibidExtractorLoaded = true;
         if (meta.author.length > 0) break;
       }
     }
+  }
 
-    // Smart date detection if still missing
-    if (!meta.issued) {
-      // Look for date patterns in first 3000 chars
-      const dateText = bodyText.slice(0, 3000);
+  function extractTextDate(meta, bodyText) {
+    // Look for date patterns in first 3000 chars
+    const dateText = bodyText.slice(0, 3000);
 
-      // Pattern: "Published March 15, 2024" or "Posted on Jan 5, 2024"
-      const datePatterns = [
-        /(?:Published|Posted|Updated|Date|Modified)\s*:?\s*(\w+ \d{1,2},?\s+\d{4})/i,
-        /(?:Published|Posted|Updated)\s+(?:on\s+)?(\d{1,2}\s+\w+\s+\d{4})/i,
-        /(?:Published|Posted|Updated)\s+(?:on\s+)?(\w+\s+\d{1,2},?\s+\d{4})/i,
-        /(\d{4}-\d{2}-\d{2})T/,  // ISO date in text
-      ];
+    // Pattern: "Published March 15, 2024" or "Posted on Jan 5, 2024"
+    const datePatterns = [
+      /(?:Published|Posted|Updated|Date|Modified)\s*:?\s*(\w+ \d{1,2},?\s+\d{4})/i,
+      /(?:Published|Posted|Updated)\s+(?:on\s+)?(\d{1,2}\s+\w+\s+\d{4})/i,
+      /(?:Published|Posted|Updated)\s+(?:on\s+)?(\w+\s+\d{1,2},?\s+\d{4})/i,
+      /(\d{4}-\d{2}-\d{2})T/,  // ISO date in text
+    ];
 
-      for (const pattern of datePatterns) {
-        const match = dateText.match(pattern);
-        if (match) {
-          meta.issued = parseDate(match[1]);
-          if (meta.issued) break;
-        }
+    for (const pattern of datePatterns) {
+      const match = dateText.match(pattern);
+      if (match) {
+        meta.issued = parseDate(match[1]);
+        if (meta.issued) break;
       }
     }
   }
@@ -824,8 +873,9 @@ window.__ibidExtractorLoaded = true;
     if (!str) return null;
     str = str.trim();
 
-    // ISO 8601: 2023-05-15, 2023-05, 2023
-    const isoMatch = str.match(/^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?/);
+    // ISO 8601 and the slash form common in citation_publication_date:
+    // 2023-05-15, 2023/05/15, 2023-05, 2023
+    const isoMatch = str.match(/^(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?/);
     if (isoMatch) {
       const parts = [parseInt(isoMatch[1], 10)];
       if (isoMatch[2]) parts.push(parseInt(isoMatch[2], 10));

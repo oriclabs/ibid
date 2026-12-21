@@ -275,16 +275,20 @@ pub enum ItemType {
     Hearing,
     Interview,
     Legislation,
+    #[serde(alias = "legal_case")]
     LegalCase,
     Manuscript,
     Map,
+    #[serde(alias = "motion_picture")]
     MotionPicture,
+    #[serde(alias = "musical_score")]
     MusicalScore,
     Pamphlet,
     PaperConference,
     Patent,
     Performance,
     Periodical,
+    #[serde(alias = "personal_communication")]
     PersonalCommunication,
     Post,
     PostWeblog,

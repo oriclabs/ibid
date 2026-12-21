@@ -2,9 +2,9 @@
 // Initializes WASM engine, handles messages, context menus, commands
 
 import init, { IbidEngine, version } from '../wasm/ibid_core.js';
-import { resolveIdentifier, resolveByTitle } from './resolver.js';
+import '../shared/item-utils.js';
+import { resolveIdentifier, resolveByTitle, resolveDoiByContentNegotiation } from './resolver.js';
 import { BUNDLED_STYLES, STYLE_INDEX } from '../styles/bundled-styles.js';
-import { initDB, getAllCitations, putCitation, putCitations, deleteCitation, deleteCitations, clearAllCitations, migrateFromChromeStorage } from './db.js';
 import * as fallback from './fallback-parsers.js';
 
 let engine = null;
@@ -16,11 +16,35 @@ let styleCache = {};
 // WASM Initialization
 // ---------------------------------------------------------------------------
 
+// If the engine crashes on some input (a Rust panic traps WebAssembly), that engine object
+// can't be used again: every later call would fail until the worker restarted. Calls go
+// through this wrapper, which replaces a crashed engine with a fresh one. The crash itself
+// still reaches the caller, which reports it or falls back as it does for any error.
+let rawEngine = null;
+const guardedEngine = new Proxy({}, {
+  get(_, prop) {
+    const value = rawEngine?.[prop];
+    if (typeof value !== 'function') return value;
+    return (...args) => {
+      try {
+        return value.apply(rawEngine, args);
+      } catch (err) {
+        if (err instanceof WebAssembly.RuntimeError) {
+          console.warn('[Ibid] Citation engine crashed; starting a fresh one.', err);
+          try { rawEngine = new IbidEngine(); } catch { /* the next call will report it */ }
+        }
+        throw err;
+      }
+    };
+  },
+});
+
 async function initWasm() {
   try {
     const wasmUrl = chrome.runtime.getURL('wasm/ibid_core_bg.wasm');
     await init(wasmUrl);
-    engine = new IbidEngine();
+    rawEngine = new IbidEngine();
+    engine = guardedEngine;
     wasmReady = true;
     wasmError = null;
     console.log(`[Ibid] WASM engine v${version()} ready`);
@@ -30,33 +54,113 @@ async function initWasm() {
   }
 }
 
-initWasm();
-
-// Initialize IndexedDB (ready for future use, not primary storage yet)
-initDB().catch(err => {
-  console.error('[Ibid] DB init failed:', err);
-});
+// Messages wait for this, so a worker that has just woken up still uses the real engine.
+const wasmInit = initWasm();
 
 // ---------------------------------------------------------------------------
-// Style loading — 74 styles bundled offline, more downloadable from CSL repo
+// Style loading — 68 styles bundled offline, more downloadable from CSL repo
 // ---------------------------------------------------------------------------
 
-// Map legacy style IDs to current ones
-const STYLE_ALIASES = {
-  'apa7': 'apa', 'apa6': 'apa-6th-edition',
-  'mla9': 'modern-language-association', 'mla8': 'modern-language-association',
-  'chicago17-author-date': 'chicago-author-date',
-  'chicago16-author-date': 'chicago-author-date-16th-edition',
-  'harvard': 'harvard-cite-them-right',
-};
+// Editions that ship as their own file but aren't in the style list
+const EXTRA_STYLE_FILES = { 'mla8': 'styles/csl/mla8.csl' };
+
+// A PDF larger than this isn't read for its text (the page's own scan has its identifiers)
+const MAX_PDF_BYTES = 50 * 1024 * 1024;
+
+// PDFs the page has already downloaded arrive here in parts (see pdf-extractor.js)
+const pdfUploads = new Map(); // id → { parts, size, chunks, received, timer }
+
+function base64Bytes(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Take one part of an uploaded PDF; the whole file once every part is in, else null. */
+function receivePdfPart({ id, part, parts, size, data }) {
+  if (typeof id !== 'string' || !id || id.length > 100) throw new Error('Bad PDF upload');
+  if (!(Number.isInteger(size) && size > 0 && size <= MAX_PDF_BYTES)) throw new Error('The PDF is too large to read its text');
+  if (!(Number.isInteger(parts) && parts >= 1 && parts <= 64 && Number.isInteger(part) && part >= 0 && part < parts)) {
+    throw new Error('Bad PDF upload');
+  }
+  let upload = pdfUploads.get(id);
+  if (!upload) {
+    // At most a few at once; an abandoned one is forgotten after a minute
+    if (pdfUploads.size >= 3) {
+      const [oldest] = pdfUploads.keys();
+      clearTimeout(pdfUploads.get(oldest).timer);
+      pdfUploads.delete(oldest);
+    }
+    upload = { parts, size, chunks: new Array(parts), received: 0, timer: setTimeout(() => pdfUploads.delete(id), 60000) };
+    pdfUploads.set(id, upload);
+  }
+  if (upload.parts !== parts || upload.size !== size) throw new Error('Bad PDF upload');
+  if (!upload.chunks[part]) {
+    upload.chunks[part] = base64Bytes(data);
+    upload.received++;
+  }
+  if (upload.received < parts) return null;
+  clearTimeout(upload.timer);
+  pdfUploads.delete(id);
+  const total = upload.chunks.reduce((n, c) => n + c.length, 0);
+  if (total !== size) throw new Error('Bad PDF upload');
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const c of upload.chunks) { bytes.set(c, at); at += c.length; }
+  return bytes;
+}
+
+/** A response body as bytes, refusing one larger than `max` without reading all of it. */
+async function readCapped(res, max) {
+  const declared = Number(res.headers.get('content-length'));
+  if (declared > max) throw new Error('The PDF is too large to read its text');
+  const tooLarge = () => new Error('The PDF is too large to read its text');
+  if (!res.body?.getReader) {
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length > max) throw tooLarge();
+    return bytes;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) { await reader.cancel().catch(() => {}); throw tooLarge(); }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
+}
+
+/** The character for a numeric HTML entity, or the entity as written when it names none. */
+function codePoint(n, original) {
+  return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : original;
+}
 
 async function loadStyleXml(styleId) {
-  // Resolve aliases
-  styleId = STYLE_ALIASES[styleId] || styleId;
+  // Resolve legacy style IDs saved by earlier versions
+  styleId = globalThis.IbidUtils.canonicalStyleId(styleId);
+  // A style name is one path segment of the CSL repository; anything else (such as "../")
+  // could point the fetch at another repository.
+  if (!/^[a-z0-9._-]+$/i.test(String(styleId)) || String(styleId).includes('..')) {
+    throw new Error(`Unknown style: ${styleId}`);
+  }
 
   if (styleCache[styleId]) return styleCache[styleId];
 
-  // 1. Try bundled styles (74 offline, no network needed)
+  if (EXTRA_STYLE_FILES[styleId]) {
+    const res = await fetch(chrome.runtime.getURL(EXTRA_STYLE_FILES[styleId]));
+    if (!res.ok) throw new Error(`Failed to load style: ${res.status}`);
+    styleCache[styleId] = await res.text();
+    return styleCache[styleId];
+  }
+
+  // 1. Try bundled styles (68 offline, no network needed)
   const bundled = BUNDLED_STYLES[styleId];
   if (bundled) {
     const url = chrome.runtime.getURL(bundled.path);
@@ -98,10 +202,35 @@ async function loadStyleXml(styleId) {
 // Context Menus
 // ---------------------------------------------------------------------------
 
+// Saved data survives updates untouched. As a safety net, each update first copies the
+// library into the automatic backups (Settings → Automatic backups), and a library that is
+// found missing or damaged is put back from the latest copy without the user doing anything.
+const libraryCheck = (async () => {
+  try {
+    const restored = await globalThis.IbidUtils.recoverLibraryIfLost();
+    if (restored) console.warn(`[Ibid] The library was missing or damaged; put back the copy taken "${restored}".`);
+  } catch (err) {
+    console.error('[Ibid] Library check failed:', err);
+  }
+})();
+
 chrome.runtime.onInstalled.addListener(async (details) => {
-  // Show welcome page on first install
-  if (details.reason === 'install') {
-    chrome.tabs.create({ url: chrome.runtime.getURL('onboarding/welcome.html') });
+  if (details.reason === 'install' || details.reason === 'update') {
+    await libraryCheck;
+    // Browsers can report an install when a saved library is already there (an extension
+    // loaded again from disk, for one), so that is handled as an update too.
+    const { citations } = await chrome.storage.local.get(['citations']);
+    const hasLibrary = Array.isArray(citations) && citations.length > 0;
+    if (hasLibrary) {
+      const { version } = chrome.runtime.getManifest();
+      const reason = details.reason === 'update' && details.previousVersion
+        ? `When Ibid updated from ${details.previousVersion} to ${version}`
+        : `When Ibid ${version} started with your saved library`;
+      await globalThis.IbidUtils.withLibraryLock(() => globalThis.IbidUtils.takeSnapshot(reason)).catch(() => {});
+    } else if (details.reason === 'install') {
+      // A new user: show the welcome page
+      chrome.tabs.create({ url: chrome.runtime.getURL('onboarding/welcome.html') });
+    }
   }
 
   // Remove existing menu items first, then recreate (prevents duplicate ID error on reload)
@@ -130,7 +259,31 @@ chrome.storage.onChanged.addListener((changes) => {
   if (changes.citations) updateBadge();
 });
 
+// Open the popup, which reads the page itself. Browsers can refuse this outside a direct
+// user action, so point the user at the toolbar icon when that happens.
+function openCitePopup(hint = 'Click the Ibid icon to cite this page') {
+  const showHint = () => {
+    chrome.action.setBadgeText({ text: '!' });
+    chrome.action.setBadgeBackgroundColor({ color: '#d87102' });
+    chrome.action.setTitle({ title: `Ibid — ${hint}` });
+    setTimeout(() => { updateBadge(); chrome.action.setTitle({ title: 'Ibid — Cite this page' }); }, 8000);
+  };
+  try {
+    const opened = chrome.action.openPopup?.();
+    if (opened?.catch) opened.catch(showHint);
+    else if (!chrome.action.openPopup) showHint();
+  } catch {
+    showHint();
+  }
+}
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  // Must run before anything is awaited: some browsers only allow this during the click.
+  if (info.menuItemId === 'ibid-cite-page') {
+    openCitePopup();
+    return;
+  }
+
   // Inject content script on demand
   if (tab?.id > 0) {
     try {
@@ -141,31 +294,26 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     } catch (e) { /* may already be injected or restricted page */ }
   }
 
-  if (info.menuItemId === 'ibid-cite-page') {
-    if (tab?.id > 0) chrome.tabs.sendMessage(tab.id, { action: 'extractMetadata' });
-  } else if (info.menuItemId === 'ibid-cite-link') {
+  if (info.menuItemId === 'ibid-cite-link') {
     // Extract DOI or ISBN from the linked URL and resolve metadata
     if (info.linkUrl) {
       const doiMatch = info.linkUrl.match(/10\.\d{4,}\/[^\s&?#]+/);
-      const isbnMatch = info.linkUrl.match(/(97[89]\d{10}|\d{9}[\dXx])/);
-      const identifier = doiMatch
-        ? doiMatch[0].replace(/[.,;:)\]}>]+$/, '')
-        : isbnMatch ? isbnMatch[1] : null;
+      const isbn = doiMatch ? null : globalThis.IbidUtils.findIsbnInUrl(info.linkUrl);
+      const identifier = doiMatch ? doiMatch[0].replace(/[.,;:)\]}>]+$/, '') : isbn;
 
+      let resolved = null;
       if (identifier) {
-        try {
-          const res = await resolveIdentifier(identifier);
-          if (res) {
-            const meta = { ...res, _sourceUrl: info.linkUrl };
-            if (doiMatch) meta.DOI = identifier;
-            else if (isbnMatch) meta.ISBN = identifier;
-            await chrome.storage.session.set({ ibid_link_cite: meta });
-            // Try to open popup programmatically
-            try { await chrome.action.openPopup(); } catch {}
-          }
-        } catch {}
+        try { resolved = await resolveIdentifier(identifier); } catch {}
+      }
+
+      if (resolved) {
+        const meta = { ...resolved, _sourceUrl: info.linkUrl };
+        if (doiMatch) meta.DOI = identifier;
+        else meta.ISBN = identifier;
+        await chrome.storage.session.set({ ibid_link_cite: meta });
+        openCitePopup('Citation ready. Click the Ibid icon to review it');
       } else {
-        // No DOI in link — open the page so user can cite it with full extraction
+        // No usable identifier — open the page so the user can cite it with full extraction
         chrome.tabs.create({ url: info.linkUrl });
       }
     }
@@ -188,14 +336,14 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         const res = await resolveIdentifier(text);
         if (res) {
           await chrome.storage.session.set({ ibid_link_cite: { ...res, _sourceUrl: tab?.url } });
-          try { await chrome.action.openPopup(); } catch {}
+          openCitePopup('Citation ready. Click the Ibid icon to review it');
         } else {
           await chrome.storage.session.set({ ibid_link_cite: { _error: `Could not resolve "${text.substring(0, 50)}". Not a valid DOI, ISBN, or PMID.` } });
-          try { await chrome.action.openPopup(); } catch {}
+          openCitePopup('Lookup failed. Click the Ibid icon for details');
         }
       } catch (e) {
         await chrome.storage.session.set({ ibid_link_cite: { _error: `Lookup failed: ${e.message || 'network error'}` } });
-        try { await chrome.action.openPopup(); } catch {}
+        openCitePopup('Lookup failed. Click the Ibid icon for details');
       }
     }
   } else if (info.menuItemId === 'ibid-import-dois') {
@@ -228,6 +376,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       if (prev) {
         const parsed = JSON.parse(prev);
         if (Array.isArray(parsed)) pending = parsed;
+        else if (Array.isArray(parsed?.pending)) pending = parsed.pending;
       }
     } catch {}
     const { citations: libCitations = [] } = await chrome.storage.local.get(['citations']);
@@ -252,7 +401,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // Signal "loading" immediately so sidepanel can show progress
     if (toResolve.length > 0) {
       await chrome.storage.session.set({
-        ibid_bulk_import: JSON.stringify({ _loading: true, count: toResolve.length })
+        ibid_bulk_import: JSON.stringify({ _loading: true, count: toResolve.length, startedAt: Date.now(), pending })
       });
     }
 
@@ -272,12 +421,20 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const merged = [...pending, ...resolved];
     if (merged.length > 0) {
       await chrome.storage.session.set({ ibid_bulk_import: JSON.stringify(merged, null, 2) });
+    } else {
+      // Nothing resolved: clear the loading signal so the side panel doesn't wait forever
+      await chrome.storage.session.remove(['ibid_bulk_import']);
+      chrome.action.setBadgeText({ text: '✗' });
+      chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
+      chrome.action.setTitle({ title: 'Ibid — Could not resolve those DOIs' });
+      setTimeout(() => { updateBadge(); chrome.action.setTitle({ title: 'Ibid — Cite this page' }); }, 5000);
+      return;
     }
 
     // Flash badge green with total pending count
     chrome.action.setBadgeText({ text: `+${merged.length}` });
     chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
-    chrome.action.setTitle({ title: `Ibid — ${merged.length} DOI(s) ready. Open Library (Ctrl+Shift+S) to import.` });
+    chrome.action.setTitle({ title: `Ibid — ${merged.length} DOI(s) ready. Open your library in the side panel to import them.` });
     setTimeout(() => { updateBadge(); chrome.action.setTitle({ title: 'Ibid — Cite this page' }); }, 10000);
   }
 });
@@ -286,13 +443,14 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 // Commands (keyboard shortcuts)
 // ---------------------------------------------------------------------------
 
-chrome.commands.onCommand.addListener((command) => {
-  if (command === 'cite-page') {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs[0]) {
-        chrome.tabs.sendMessage(tabs[0].id, { action: 'extractMetadata' });
-      }
-    });
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command === 'cite-page') openCitePopup();
+  if (command === 'open-side-panel') {
+    // Opened straight away: the shortcut's user gesture is lost after any await
+    const target = tab?.windowId != null ? { windowId: tab.windowId } : null;
+    if (target && chrome.sidePanel?.open) {
+      chrome.sidePanel.open(target).catch((err) => console.warn('[Ibid] Could not open the side panel:', err));
+    }
   }
 });
 
@@ -300,43 +458,63 @@ chrome.commands.onCommand.addListener((command) => {
 // Omnibox: type "cite" in address bar
 // ---------------------------------------------------------------------------
 
+// The window the address bar is being typed in, found while typing so that Enter can open
+// the side panel straight away (an await there would lose the user gesture it needs)
+let omniboxWindowId = null;
+
 chrome.omnibox.onInputStarted.addListener(() => {
   chrome.omnibox.setDefaultSuggestion({
-    description: 'Type a DOI, ISBN, PMID, or search your library'
+    description: 'Type a DOI, ISBN, PMID or arXiv ID to cite it, or words to search your library'
   });
+  chrome.windows?.getCurrent?.().then((w) => { omniboxWindowId = w.id; }).catch(() => {});
 });
 
+/** An identifier typed in the address bar ("doi:…", "isbn:…", a bare DOI or ISBN…), or null. */
+function omniboxIdentifier(text) {
+  const t = text.trim();
+  const tagged = t.match(/^(doi|isbn|pmid|arxiv):\s*(\S.*)$/i);
+  if (tagged) return tagged[1].toLowerCase() === 'doi' || tagged[1].toLowerCase() === 'isbn' ? tagged[2].trim() : `${tagged[1].toLowerCase()}:${tagged[2].trim()}`;
+  if (/^10\.\d{4,}\/\S+$/.test(t)) return t;
+  if (/^(97[89])?\d{9}[\dXx]$/.test(t.replace(/[-\s]/g, ''))) return t;
+  return null;
+}
+
+function escapeOmnibox(s) {
+  // Chrome reads suggestion descriptions as XML
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+}
+
 chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
-  const query = text.trim().toLowerCase();
+  const raw = text.trim();
+  const query = raw.toLowerCase();
   if (!query) return;
 
   const suggestions = [];
 
-  // Check if it's an identifier
-  if (query.match(/^10\.\d{4,}/) || query.match(/^doi:/i)) {
-    suggestions.push({ content: `doi:${query.replace(/^doi:/i, '')}`, description: `Look up DOI: ${query}` });
+  if (/^10\.\d{4,}/.test(raw) || /^doi:/i.test(raw)) {
+    suggestions.push({ content: `doi:${raw.replace(/^doi:\s*/i, '')}`, description: `Cite DOI ${escapeOmnibox(raw.replace(/^doi:\s*/i, ''))}` });
   }
-  if (query.match(/^isbn:/i) || query.replace(/[-\s]/g, '').match(/^(97[89])?\d{9}[\dXx]$/)) {
-    suggestions.push({ content: `isbn:${query.replace(/^isbn:/i, '')}`, description: `Look up ISBN: ${query}` });
+  if (/^isbn:/i.test(raw) || /^(97[89])?\d{9}[\dXx]$/.test(raw.replace(/[-\s]/g, ''))) {
+    suggestions.push({ content: `isbn:${raw.replace(/^isbn:\s*/i, '')}`, description: `Cite ISBN ${escapeOmnibox(raw.replace(/^isbn:\s*/i, ''))}` });
   }
-  if (query.match(/^pmid:/i) || query.match(/^\d{6,}$/)) {
-    suggestions.push({ content: `pmid:${query.replace(/^pmid:/i, '')}`, description: `Look up PMID: ${query}` });
+  if (/^pmid:/i.test(raw) || /^\d{6,9}$/.test(raw)) {
+    suggestions.push({ content: `pmid:${raw.replace(/^pmid:\s*/i, '')}`, description: `Cite PubMed article ${escapeOmnibox(raw.replace(/^pmid:\s*/i, ''))}` });
   }
 
-  // Search library
+  // Library matches: choosing one opens the library searched for it
   try {
     const { citations = [] } = await chrome.storage.local.get(['citations']);
-    const matches = citations.filter(c =>
-      c.title?.toLowerCase().includes(query) ||
-      c.author?.some(a => a.family?.toLowerCase().includes(query))
+    const matches = citations.filter((c) =>
+      (typeof c.title === 'string' && c.title.toLowerCase().includes(query)) ||
+      (Array.isArray(c.author) && c.author.some((a) => [a?.family, a?.literal].some((n) => typeof n === 'string' && n.toLowerCase().includes(query))))
     ).slice(0, 5);
 
     for (const c of matches) {
-      const author = c.author?.[0]?.family || '';
+      const author = c.author?.[0]?.family || c.author?.[0]?.literal || '';
       const year = c.issued?.['date-parts']?.[0]?.[0] || '';
       suggestions.push({
-        content: c.DOI || c.URL || c.title || c.id,
-        description: `${author}${year ? ` (${year})` : ''} — ${(c.title || '').slice(0, 60)}`
+        content: `library:${String(c.title || author).slice(0, 200)}`,
+        description: `In your library: ${escapeOmnibox(author)}${year ? ` (${year})` : ''} — ${escapeOmnibox(String(c.title || '').slice(0, 60))}`,
       });
     }
   } catch {}
@@ -344,26 +522,41 @@ chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
   suggest(suggestions);
 });
 
-chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
+chrome.omnibox.onInputEntered.addListener((text) => {
   const t = text.trim();
 
-  // If it's an identifier, open popup or resolve
-  if (t.match(/^doi:|^10\.\d/i)) {
-    const doi = t.replace(/^doi:/i, '').trim();
-    // Open a new tab with the DOI URL for now
-    chrome.tabs.create({ url: `https://doi.org/${doi}` });
+  // Words (or a library suggestion): open the library searched for them. The panel opens
+  // first, before anything is awaited, and reads the search from session storage.
+  const identifier = omniboxIdentifier(t);
+  if (!identifier && !/^https?:\/\//i.test(t)) {
+    const search = t.replace(/^library:/, '').trim();
+    chrome.storage.session.set({ ibid_library_search: { query: search, at: Date.now() } }).catch(() => {});
+    if (chrome.sidePanel?.open && omniboxWindowId != null) {
+      chrome.sidePanel.open({ windowId: omniboxWindowId }).catch(() => {});
+    } else {
+      chrome.sidebarAction?.open?.(); // Firefox
+    }
     return;
   }
 
-  // If it's a URL, navigate to it
-  if (t.startsWith('http')) {
+  if (/^https?:\/\//i.test(t)) {
     chrome.tabs.update({ url: t });
     return;
   }
 
-  // Otherwise, open the side panel to show search results
-  const win = await chrome.windows.getCurrent();
-  chrome.sidePanel.open({ windowId: win.id });
+  // An identifier: look it up, then offer it in the popup, as "Cite link" does
+  (async () => {
+    let resolved = null;
+    try { resolved = await resolveIdentifier(identifier); } catch {}
+    if (resolved) {
+      await chrome.storage.session.set({ ibid_link_cite: { ...resolved } });
+      openCitePopup('Citation ready. Click the Ibid icon to review it');
+    } else if (/^10\.\d{4,}\//.test(identifier)) {
+      chrome.tabs.create({ url: `https://doi.org/${identifier}` });
+    } else {
+      chrome.action.setTitle({ title: `Ibid — Could not find ${identifier}` });
+    }
+  })();
 });
 
 // ---------------------------------------------------------------------------
@@ -387,11 +580,18 @@ async function handleMessage(message) {
     };
   }
 
+  await wasmInit;
+
   if (message.action === 'getStyles') {
     // Return bundled styles + any previously downloaded styles from the registry
     const bundled = Object.entries(BUNDLED_STYLES).map(([id, info]) => ({
       id, name: info.name, group: info.group, field: info.field, bundled: true,
     }));
+    // Editions with their own file that the registry doesn't list
+    const mla = bundled.findIndex((s) => s.id === 'modern-language-association');
+    bundled.splice(mla + 1, 0, {
+      id: 'mla8', name: 'MLA 8th Edition', group: bundled[mla]?.group || 'Humanities', field: 'humanities', bundled: true,
+    });
     // Check for cached downloaded style IDs
     const { downloaded_style_ids: downloadedIds = [] } = await chrome.storage.local.get(['downloaded_style_ids']);
     const downloaded = downloadedIds.map(s => ({
@@ -458,7 +658,7 @@ async function handleMessage(message) {
     }
   }
 
-  // Search styles — all 74 bundled styles, offline
+  // Search styles — all 68 bundled styles, offline
   if (message.action === 'searchStyles') {
     const query = (message.query || '').toLowerCase();
     const results = STYLE_INDEX.filter((s) =>
@@ -469,48 +669,10 @@ async function handleMessage(message) {
     return { styles: results };
   }
 
-  // ---------------------------------------------------------------------------
-  // Citation CRUD via IndexedDB
-  // ---------------------------------------------------------------------------
-
-  if (message.action === 'getCitations') {
-    return { citations: await getAllCitations() };
-  }
-
-  if (message.action === 'saveCitation') {
-    await putCitation(message.item);
-    updateBadge();
-    return { success: true };
-  }
-
-  if (message.action === 'saveCitations') {
-    await putCitations(message.items);
-    updateBadge();
-    return { success: true, count: message.items.length };
-  }
-
-  if (message.action === 'deleteCitation') {
-    await deleteCitation(message.id);
-    updateBadge();
-    return { success: true };
-  }
-
-  if (message.action === 'deleteCitations') {
-    await deleteCitations(message.ids);
-    updateBadge();
-    return { success: true };
-  }
-
-  if (message.action === 'clearCitations') {
-    await clearAllCitations();
-    updateBadge();
-    return { success: true };
-  }
-
   // Resolve by title search — doesn't need WASM
   if (message.action === 'resolveByTitle') {
     try {
-      const resolved = await resolveByTitle(message.title);
+      const resolved = await resolveByTitle(message.title, { strict: !!message.strict });
       if (resolved) return { resolved, source: resolved._source || 'unknown' };
       return { error: 'No match found' };
     } catch (err) {
@@ -539,6 +701,7 @@ async function handleMessage(message) {
     const { text, format } = message;
 
     // Try WASM first
+    let engineError = null;
     if (wasmReady) {
       try {
         let resultJson;
@@ -564,6 +727,7 @@ async function handleMessage(message) {
         return JSON.parse(resultJson);
       } catch (err) {
         // WASM parse failed — try JS fallback
+        engineError = err;
         console.warn('[Ibid] WASM parse failed, trying JS fallback:', err);
       }
     }
@@ -574,7 +738,13 @@ async function handleMessage(message) {
       if (format === 'ris') return fallback.parseRis(text);
       if (format === 'csl-json' || format === 'json') return fallback.parseCslJson(text);
       // Auto-detect for JS fallback
-      return fallback.autoDetectAndParse(text);
+      const result = fallback.autoDetectAndParse(text);
+      // CSV, TSV, EndNote XML and MEDLINE have no fallback: when the engine couldn't read the
+      // file, say that, rather than suggesting a reload that won't help.
+      if (engineError && !result?.count && (result?.errors || []).some((e) => /requires the WASM engine/.test(e))) {
+        return { entries: [], count: 0, errors: [`This file could not be read: ${engineError.message || engineError}. Check that it is a complete export from your reference manager.`] };
+      }
+      return result;
     } catch (err) {
       return { error: `Parse failed: ${err.message}` };
     }
@@ -585,7 +755,32 @@ async function handleMessage(message) {
 
     // Formats that don't need WASM
     if (format === 'csl-json' || format === 'json') {
-      return { data: JSON.stringify(items, null, 2), filename: 'bibliography.json', mime: 'application/json' };
+      // A bibliography file is for sharing: Ibid's own fields (notes, quotes, the page it was
+      // saved from, projects, tags, stars) start with "_" and stay out of it, and so does the
+      // abstract unless it was asked for. Settings > Backup keeps everything.
+      const shared = (items || []).map((item) => {
+        const out = {};
+        for (const [key, value] of Object.entries(item || {})) {
+          if (key.startsWith('_')) continue;
+          if (key === 'abstract' && !options?.includeAbstract) continue;
+          out[key] = value;
+        }
+        return out;
+      });
+      return { data: JSON.stringify(shared, null, 2), filename: 'bibliography.json', mime: 'application/json' };
+    }
+
+    // A formatted bibliography: the engine sorts and numbers it the way the style says
+    if (format === 'text' || format === 'html' || format === 'markdown') {
+      if (!wasmReady) return { error: 'Citation engine loading. Try again in a moment.', wasmLoading: true };
+      try {
+        const xml = message.styleXml || (await loadStyleXml(message.styleId || 'apa7'));
+        engine.loadStyle(xml);
+        const entries = JSON.parse(engine.renderBibliographyList(JSON.stringify(items)));
+        return globalThis.IbidUtils.bibliographyFile(entries, format);
+      } catch (err) {
+        return { error: `Could not format the bibliography: ${err.message || err}` };
+      }
     }
 
     // Try WASM first
@@ -620,19 +815,9 @@ async function handleMessage(message) {
         return { data: fallback.exportCsv(items, ','), filename: 'bibliography.csv', mime: 'text/csv' };
       } else if (format === 'tsv') {
         return { data: fallback.exportCsv(items, '\t'), filename: 'bibliography.tsv', mime: 'text/tab-separated-values' };
-      } else if (format === 'text' || format === 'html' || format === 'markdown') {
-        // Formatted output doesn't need WASM — uses JS formatter
-        // (handled below in the WASM section but works without it)
       }
     } catch (err) {
       return { error: `Export failed: ${err.message}` };
-    }
-
-    // Formatted output (text/html/markdown) — JS-based, no WASM needed
-    if (format === 'text' || format === 'html' || format === 'markdown') {
-      // This is handled by the popup's JS formatter, not WASM
-      // Return items as JSON for the UI to format
-      return { error: 'Formatted export uses the popup citation formatter. Export as BibTeX or RIS instead, or copy citations from the popup.' };
     }
 
     if (format === 'word-xml' || format === 'yaml') {
@@ -673,63 +858,59 @@ async function handleMessage(message) {
         engine.loadStyle(xml);
         const item = message.item;
         if (!item.type) item.type = 'webpage';
-        const itemJson = JSON.stringify(item);
-        const bib = engine.formatBibliographyEntry(itemJson);
-        const intext = engine.formatCitation(JSON.stringify([item]));
-        console.log('[Ibid] formatBoth OK — style:', message.styleId, 'bib length:', bib?.length, 'intext:', intext?.substring(0, 40));
-        return { bibliography: bib, intext };
+        return JSON.parse(engine.renderBoth(JSON.stringify(item)));
       } catch (e) {
         console.error('[Ibid] formatBoth FAILED — style:', message.styleId, 'error:', e.message || e);
         return { error: `Render failed: ${e.message || e}` };
       }
     }
 
-    case 'proxyFetch': {
-      // Generic CORS-free fetch proxy for content scripts
-      // Usage: chrome.runtime.sendMessage({ action: 'proxyFetch', url, options })
-      // Returns: { ok, status, text?, json?, error? }
-      try {
-        if (!message.url) return { error: 'No URL provided' };
-        // Security: only allow http/https
-        if (!/^https?:\/\//i.test(message.url)) return { error: 'Only HTTP(S) URLs allowed' };
-        const res = await fetch(message.url, {
-          method: message.options?.method || 'GET',
-          headers: message.options?.headers || {},
-          redirect: 'follow',
-          signal: AbortSignal.timeout(message.options?.timeout || 15000),
-        });
-        const contentType = res.headers.get('content-type') || '';
-        const isJson = contentType.includes('json');
-        const body = isJson ? await res.json() : await res.text();
-        return {
-          ok: res.ok,
-          status: res.status,
-          contentType,
-          ...(isJson ? { json: body } : { text: body }),
-        };
-      } catch (e) {
-        return { error: e.message || String(e) };
-      }
-    }
-
     case 'fetchArticleMeta': {
-      // Fetch article HTML page and extract Highwire/DC meta tags
+      // Fetch article HTML page and extract Highwire/DC meta tags.
+      // Only follows DOI links, and only with the optional doi.org permission.
       try {
         if (!message.url) return { error: 'No URL' };
-        const res = await fetch(message.url, { redirect: 'follow' });
+        if (!/^https:\/\/doi\.org\//i.test(message.url)) return { error: 'Only DOI links can be followed' };
+        const allowed = await globalThis.IbidUtils.hasScholarlyAccess(['https://doi.org/*']);
+        if (!allowed) return { error: 'doi.org access not granted' };
+        // First the DOI's own record (CSL-JSON from Crossref, DataCite, …): publisher pages
+        // often refuse the request or hide their details behind scripts.
+        const doi = decodeURIComponent(message.url.replace(/^https:\/\/doi\.org\//i, ''));
+        try {
+          const csl = await resolveDoiByContentNegotiation(doi);
+          if (csl?.title) {
+            const ymd = csl.issued?.['date-parts']?.[0];
+            return { meta: {
+              title: csl.title,
+              author: csl.author,
+              authors: csl.author.map((a) => a.literal || [a.family, a.given].filter(Boolean).join(', ')),
+              journal: csl['container-title'], volume: csl.volume, issue: csl.issue, pages: csl.page,
+              date: Array.isArray(ymd) ? ymd.join('-') : null,
+              publisher: csl.publisher, issn: csl.ISSN,
+            } };
+          }
+        } catch { /* fall back to the publisher's page */ }
+
+        const res = await fetch(message.url, { redirect: 'follow', signal: AbortSignal.timeout(12000) });
         if (!res.ok) return { error: `Fetch failed: ${res.status}` };
         const html = await res.text();
 
-        const getMeta = (name, attr = 'name') => {
-          const m = html.match(new RegExp(`<meta\\s+${attr}="${name}"\\s+content="([^"]*)"`, 'i'));
-          return m ? m[1].trim() : null;
-        };
-        const getAllMeta = (name, attr = 'name') => {
-          const re = new RegExp(`<meta\\s+${attr}="${name}"\\s+content="([^"]*)"`, 'gi');
-          const results = []; let m;
-          while ((m = re.exec(html))) results.push(m[1].trim());
-          return results;
-        };
+        // <meta> tags in any attribute order and quoting, with entities decoded
+        const decode = (v) => v
+          .replace(/&#x([0-9a-f]+);/gi, (m, h) => codePoint(parseInt(h, 16), m))
+          .replace(/&#(\d+);/g, (m, d) => codePoint(Number(d), m))
+          .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+        const tags = [];
+        for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
+          const attrs = {};
+          for (const a of tag.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
+            attrs[a[1].toLowerCase()] = a[2] ?? a[3] ?? a[4] ?? '';
+          }
+          const key = (attrs.name || attrs.property || '').toLowerCase();
+          if (key && attrs.content) tags.push([key, decode(attrs.content).trim()]);
+        }
+        const getAllMeta = (name) => tags.filter(([k]) => k === name.toLowerCase()).map(([, v]) => v).filter(Boolean);
+        const getMeta = (name) => getAllMeta(name)[0] || null;
 
         const meta = {};
         meta.title = getMeta('citation_title') || getMeta('DC.title') || getMeta('dc.title');
@@ -753,13 +934,20 @@ async function handleMessage(message) {
 
     case 'extractPdfText': {
       try {
-        if (!message.url) return { error: 'No URL provided' };
-        // Timeout: 6s for download — if PDF is too large, skip text extraction
-        // The content script's binary scan already has DOI/ISBN from the first 32KB
-        const res = await fetch(message.url, { signal: AbortSignal.timeout(12000) });
+        // The page already has the file: it sends the bytes, so the PDF is downloaded once
+        if (typeof message.data === 'string') {
+          const bytes = receivePdfPart(message);
+          if (!bytes) return { pending: true };
+          return { text: engine.extractPdfText(bytes) };
+        }
+        // Otherwise (the popup, when the page can't read the file) only a web address
+        const url = globalThis.IbidUtils.safeHttpUrl(message.url);
+        if (!url) return { error: 'Only PDFs from web addresses can be read' };
+        // 12 s and 50 MB at most: past that, the page's own scan (identifiers from the first
+        // 32 KB) is used
+        const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
         if (!res.ok) return { error: `Fetch failed: ${res.status}` };
-        const buffer = await res.arrayBuffer();
-        const bytes = new Uint8Array(buffer);
+        const bytes = await readCapped(res, MAX_PDF_BYTES);
         const text = engine.extractPdfText(bytes);
         return { text };
       } catch (e) {

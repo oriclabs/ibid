@@ -1,0 +1,286 @@
+name: Publish
+
+# Publishes Ibid to the website and the browser stores, all together or any
+# of them on their own.
+#
+# Automatically: a push to main whose package.json version has no GitHub
+# release yet builds and tests the extension, publishes release v<version>
+# (zips attached, notes from CHANGELOG.md), and submits it to Chrome, Edge and
+# Firefox. Pushes that keep the version publish nothing here. The website
+# publishes itself when main changes website/ (deploy-website.yml).
+#
+# By hand: Actions > Publish > Run workflow on main, then tick what to publish:
+# Website, Chrome, Edge, Firefox (all ticked by default). Or from a terminal:
+#   gh workflow run release.yml                                   everything
+#   gh workflow run release.yml -f website=false -f firefox=false Chrome and Edge
+#   gh workflow run release.yml -f chrome=false -f edge=false -f firefox=false
+#                                                                 website only
+# Each target is its own job: one failing doesn't stop the others, and
+# "Re-run failed jobs" retries only the failed ones. The stores refuse a
+# version they already have, so a store that took this version can't be sent
+# it again; raise the version first.
+#
+# To release a new version: raise it in package.json, browser/chrome/manifest.json
+# and browser/firefox/manifest.json (tests/release.test.mjs checks they agree),
+# add a "## <version>" section to CHANGELOG.md, and merge next into main by
+# pull request (main takes changes from next only; see branch-policy.yml).
+#
+# Credentials (Settings > Secrets and variables > Actions). On a push, a store
+# without them is skipped with a notice; ticked by hand, it fails and says so.
+#   Chrome  variables CHROME_EXTENSION_ID, CHROME_PUBLISHER_ID
+#           secrets   CHROME_CLIENT_ID, CHROME_CLIENT_SECRET, CHROME_REFRESH_TOKEN
+#   Firefox secrets   AMO_JWT_ISSUER, AMO_JWT_SECRET
+#   Edge    variable  EDGE_PRODUCT_ID
+#           secrets   EDGE_CLIENT_ID, EDGE_API_KEY
+#   Website secrets   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
+# Brave installs from the Chrome Web Store, so it needs nothing of its own.
+#
+# Store listings: the Firefox job also sets the AMO listing text from
+# browser/dist/firefox/storelisting.txt (firefox-listing.yml does it on its own).
+# Chrome and Edge have no listing API: paste browser/dist/{chrome,edge}/storelisting.txt
+# into their dashboards by hand when the text changes.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      website:
+        description: Website (ibid.oriclabs.com)
+        type: boolean
+        default: true
+      chrome:
+        description: Chrome Web Store (also Brave)
+        type: boolean
+        default: true
+      edge:
+        description: Microsoft Edge Add-ons
+        type: boolean
+        default: true
+      firefox:
+        description: Firefox Add-ons
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  PRODUCT: ibid
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      new: ${{ steps.plan.outputs.new }}
+      build: ${{ steps.plan.outputs.build }}
+      website: ${{ steps.plan.outputs.website }}
+      chrome: ${{ steps.plan.outputs.chrome }}
+      edge: ${{ steps.plan.outputs.edge }}
+      firefox: ${{ steps.plan.outputs.firefox }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          IN_WEBSITE: ${{ inputs.website }}
+          IN_CHROME: ${{ inputs.chrome }}
+          IN_EDGE: ${{ inputs.edge }}
+          IN_FIREFOX: ${{ inputs.firefox }}
+          HAVE_CHROME: ${{ vars.CHROME_EXTENSION_ID != '' && vars.CHROME_PUBLISHER_ID != '' && secrets.CHROME_CLIENT_ID != '' && secrets.CHROME_CLIENT_SECRET != '' && secrets.CHROME_REFRESH_TOKEN != '' }}
+          HAVE_EDGE: ${{ vars.EDGE_PRODUCT_ID != '' && secrets.EDGE_CLIENT_ID != '' && secrets.EDGE_API_KEY != '' }}
+          HAVE_FIREFOX: ${{ secrets.AMO_JWT_ISSUER != '' && secrets.AMO_JWT_SECRET != '' }}
+        run: bash scripts/release-plan.sh
+
+  website:
+    needs: plan
+    if: needs.plan.outputs.website == 'true'
+    uses: ./.github/workflows/deploy-website.yml
+    secrets: inherit
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      # The citation engine: Rust compiled to WebAssembly with wasm-pack.
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/ibid-core -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.14.0
+
+      - name: Build
+        # No lock file is kept at the root (.gitignore), so this is install, not ci.
+        run: |
+          npm install --no-audit --no-fund
+          npm run wasm:build
+          npm run css:build
+
+      - name: Test
+        run: |
+          npm test
+          npx playwright install --with-deps chromium
+          xvfb-run -a npm run test:e2e
+          xvfb-run -a npm run test:contrast
+
+      - name: Package
+        run: |
+          v=${{ needs.plan.outputs.version }}
+          # Ship exactly the committed extension: stop if building or testing changed any
+          # tracked file in it (the engine and CSS outputs are not tracked)
+          git diff --exit-code --stat -- browser/chrome browser/firefox
+          node scripts/build-store-packages.js
+          mkdir -p release
+          for browser in chrome edge firefox; do
+            cp "browser/dist/$browser/$PRODUCT-$browser-v$v.zip" "release/$PRODUCT-$v-$browser.zip"
+          done
+          # web-ext signs a folder, so unpack the exact Firefox zip being released.
+          unzip -q "release/$PRODUCT-$v-firefox.zip" -d release/firefox
+          # Firefox reviewers need the source, since the engine is compiled.
+          git archive --format=zip -o "release/$PRODUCT-$v-source.zip" HEAD
+          node scripts/release-notes.mjs "$v" > release/notes.md
+          ls -l release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: release
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-report
+          path: tests/e2e/report
+          if-no-files-found: ignore
+
+  github-release:
+    needs: [plan, build]
+    if: needs.plan.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.plan.outputs.version }}
+        run: |
+          gh release create "v$V" -R "$GITHUB_REPOSITORY" \
+            "release/$PRODUCT-$V-chrome.zip" "release/$PRODUCT-$V-edge.zip" "release/$PRODUCT-$V-firefox.zip" \
+            --target "$GITHUB_SHA" --title "Ibid $V" --notes-file release/notes.md
+
+  chrome:
+    # After the GitHub release when this run makes one; never after a failed one
+    needs: [plan, build, github-release]
+    if: >-
+      always() && needs.plan.outputs.chrome == 'true' && needs.build.result == 'success'
+      && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: release
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Submit to the Chrome Web Store
+        env:
+          EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID }}
+          PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
+          CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+        run: |
+          if [ -z "$EXTENSION_ID" ] || [ -z "$PUBLISHER_ID" ] || [ -z "$CLIENT_ID" ] || [ -z "$CLIENT_SECRET" ] || [ -z "$REFRESH_TOKEN" ]; then
+            echo "::error::Chrome Web Store credentials are not set (see the top of release.yml)."; exit 1
+          fi
+          npx --yes chrome-webstore-upload-cli@4 --source "release/$PRODUCT-${{ needs.plan.outputs.version }}-chrome.zip"
+
+  edge:
+    # After the GitHub release when this run makes one; never after a failed one
+    needs: [plan, build, github-release]
+    if: >-
+      always() && needs.plan.outputs.edge == 'true' && needs.build.result == 'success'
+      && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: release
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Submit to Microsoft Edge Add-ons
+        env:
+          EDGE_PRODUCT_ID: ${{ vars.EDGE_PRODUCT_ID }}
+          EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+          EDGE_NOTES: Release ${{ needs.plan.outputs.version }}; changes at https://github.com/${{ github.repository }}/releases/tag/v${{ needs.plan.outputs.version }}
+        run: |
+          if [ -z "$EDGE_PRODUCT_ID" ] || [ -z "$EDGE_CLIENT_ID" ] || [ -z "$EDGE_API_KEY" ]; then
+            echo "::error::Edge Add-ons credentials are not set (see the top of release.yml)."; exit 1
+          fi
+          node scripts/publish-edge.mjs "release/$PRODUCT-${{ needs.plan.outputs.version }}-edge.zip"
+
+  firefox:
+    # After the GitHub release when this run makes one; never after a failed one
+    needs: [plan, build, github-release]
+    if: >-
+      always() && needs.plan.outputs.firefox == 'true' && needs.build.result == 'success'
+      && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      # For the listing text and its upload script (the packages come from the build job)
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: release
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Submit to Firefox Add-ons
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        # Returns once uploaded; Mozilla's review continues on its own.
+        run: |
+          if [ -z "$WEB_EXT_API_KEY" ] || [ -z "$WEB_EXT_API_SECRET" ]; then
+            echo "::error::Firefox Add-ons credentials are not set (see the top of release.yml)."; exit 1
+          fi
+          npx --yes web-ext@10 sign --channel listed --approval-timeout 0 \
+            --source-dir release/firefox --artifacts-dir release/amo \
+            --upload-source-code "release/$PRODUCT-${{ needs.plan.outputs.version }}-source.zip"
+      # AMO is the one store whose listing has an API: summary, description, homepage, support
+      # details and tags come from browser/dist/firefox/storelisting.txt. Only what differs is
+      # sent. A refusal is shown here but doesn't undo the upload above; Actions > Update
+      # Firefox listing sends it again on its own.
+      - name: Update the Firefox listing
+        continue-on-error: true
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          node scripts/update-amo-listing.mjs || {
+            echo "::warning::The Firefox listing was not updated. Run Actions > Update Firefox listing on main to send it again."; exit 1; }

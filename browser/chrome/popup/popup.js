@@ -30,7 +30,7 @@ function showActionCard({ icon, title, message, buttons }) {
     const el = document.createElement('button');
     el.textContent = btn.label;
     el.className = btn.primary
-      ? 'px-4 py-2 rounded-lg bg-saffron-500 hover:bg-saffron-600 text-white text-xs font-semibold transition-colors'
+      ? 'px-4 py-2 rounded-lg bg-saffron-500 hover:bg-saffron-600 text-zinc-900 text-xs font-semibold transition-colors'
       : 'px-4 py-2 rounded-lg bg-zinc-100 dark:bg-zinc-700 hover:bg-zinc-200 dark:hover:bg-zinc-600 text-zinc-700 dark:text-zinc-300 text-xs font-medium transition-colors';
     el.addEventListener('click', () => {
       hideActionCard();
@@ -77,12 +77,86 @@ function hideProgress() {
 
 // State
 let currentMetadata = null;
+let _enhancedExtras = {}; // details from a lookup that have no field in the form
+// Hidden details (ISBN, PMID...) belong to the work they came with. The page's belong to the
+// identifier the form first showed; a lookup's to the identifier it found them for. When the
+// identifier field holds something else, the user named another work, and that set is left out.
+let pageIdentifier = '';
+let lookupIdentifier = '';
+
+/** Fill the identifier field with the page's own identifier. */
+function showPageIdentifier(value) {
+  $('#field-doi').value = value || '';
+  pageIdentifier = $('#field-doi').value;
+}
+
+function sameIdentifier(a, b) {
+  const x = IbidUtils.classifyIdentifier(a || '');
+  const y = IbidUtils.classifyIdentifier(b || '');
+  if (x.kind !== y.kind) return false;
+  const plain = (id) => {
+    const v = String(id.value ?? '').trim();
+    if (id.kind === 'isbn') return v.replace(/[-\s]/g, '').toUpperCase(); // 978-0-... is 9780...
+    if (id.kind === 'doi' || id.kind === 'pmid' || id.kind === 'arxiv') return v.toLowerCase(); // DOIs ignore case
+    return v; // an address is compared as written
+  };
+  return plain(x) === plain(y);
+}
+
+const WORK_IDENTIFIERS = ['ISBN', 'ISSN', 'PMID', 'PMCID'];
+const showsStill = (identifier) => sameIdentifier($('#field-doi').value, identifier);
+
+/** The page's details, without its identifiers once the user has named another work. */
+function pageDetails() {
+  const details = { ...currentMetadata };
+  if (!showsStill(pageIdentifier)) for (const key of [...WORK_IDENTIFIERS, 'DOI']) delete details[key];
+  return details;
+}
+
+/** Details from lookups, without their identifiers once the field names another work. */
+function lookupDetails() {
+  const details = { ..._enhancedExtras };
+  if (!showsStill(lookupIdentifier)) for (const key of WORK_IDENTIFIERS) delete details[key];
+  return details;
+}
+
+/**
+ * Before a lookup's result is applied: keep its details as belonging to `lookedUp`, the
+ * identifier it was for. Returns what to call once the field has been updated from it.
+ */
+function takeLookup(resolved, lookedUp) {
+  // Decided before the field changes: was the lookup for the page's own work, or the last one's?
+  const forPage = sameIdentifier(lookedUp, pageIdentifier);
+  const forLast = sameIdentifier(lookedUp, lookupIdentifier);
+  const before = $('#field-doi').value;
+  _enhancedExtras = forLast ? { ..._enhancedExtras, ...IbidUtils.pickExtras(resolved) } : IbidUtils.pickExtras(resolved);
+  lookupIdentifier = lookedUp;
+  return () => {
+    const now = $('#field-doi').value;
+    // The field still names the looked-up work (or now shows the DOI found for it)
+    const same = sameIdentifier(before, lookedUp) || (resolved?.DOI && sameIdentifier(now, resolved.DOI));
+    if (!same) return;
+    lookupIdentifier = now;
+    if (forPage) pageIdentifier = now; // the page's work, now shown by its DOI
+  };
+}
+
 let currentStyle = 'apa7';
 let globalStyle = 'apa7';
 let projects = [];
 let intextMode = 'parenthetical';
 let currentProjectId = 'default';
-let existingCitationId = null; // set when page already in library
+// The saved entry this page matches: { ref, entry } as it was when matched, or null.
+// Update only acts on that entry while it is still saved unchanged (see addToProject).
+let existingMatch = null;
+let noDateActive = false; // the "n.d." button is on
+
+// Menus say whether they are open, close with Escape, and move with the arrow keys
+// (popup.js is a module, so the page is parsed by the time this runs)
+ibidManageMenu($('#btn-settings'), $('#quick-settings'));
+ibidManageMenu($('#style-picker-btn'), $('#style-picker-dropdown'));
+let _lookupSeq = 0;  // a new page or rescan makes earlier automatic lookups stale
+let _userEdits = 0;  // counts the user's typing in the form
 
 // ---------------------------------------------------------------------------
 // Init
@@ -103,7 +177,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const prefs = await chrome.storage.local.get(['defaultStyle', 'lastProject']);
   if (prefs.defaultStyle) {
     currentStyle = prefs.defaultStyle;
-    $('#style-selector').value = currentStyle;
+    CitationFormatter.selectStyle($('#style-selector'), currentStyle);
   }
 
   // Load projects
@@ -112,17 +186,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Event listeners (bind BEFORE async extraction so they always work)
   $('#btn-copy-bib').addEventListener('click', copyBibliography);
   $('#btn-copy-intext').addEventListener('click', copyInText);
-  $('#btn-add-project').addEventListener('click', addToProject);
+  $('#btn-add-project').addEventListener('click', () => addToProject());
   $('#btn-retry').addEventListener('click', () => location.reload());
   $('#btn-enhance').addEventListener('click', enhanceMetadata);
   $('#btn-rescan').addEventListener('click', rescanPage);
   $('#btn-view-in-library')?.addEventListener('click', () => openSidePanel());
   $('#btn-update-existing')?.addEventListener('click', () => {
-    if (existingCitationId) addToProject();
+    if (existingMatch) addToProject({ update: true });
   });
+  // A different identifier, address, title or type can mean a different saved entry (or
+  // none): match the form as it is now
+  for (const sel of ['#field-doi', '#field-title', '#source-type']) {
+    $(sel)?.addEventListener('change', () => checkIfInLibrary(formMatchItem()));
+  }
   // Tags toggle — icon button toggles input row + highlight
-  const TAG_OFF = 'px-1.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-400 hover:text-saffron-500 hover:border-saffron-300 transition-colors';
-  const TAG_ON = 'px-1.5 py-1.5 rounded border border-saffron-300 dark:border-saffron-700 bg-saffron-100 dark:bg-saffron-900/30 text-saffron-500 transition-colors';
+  const TAG_OFF = 'px-1.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-saffron-500 hover:border-saffron-300 transition-colors';
+  const TAG_ON = 'px-1.5 py-1.5 rounded border border-saffron-300 dark:border-saffron-700 bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 transition-colors';
   $('#btn-show-tags')?.addEventListener('click', () => {
     const input = $('#field-tags');
     const btn = $('#btn-show-tags');
@@ -148,7 +227,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const typeName = $('#source-type').selectedOptions[0]?.textContent || type;
     const req = info.required.map(f => f.replace(/-/g, ' ')).join(', ');
     const rec = info.recommended.map(f => f.replace(/-/g, ' ')).join(', ');
-    tip.innerHTML = `<strong>${typeName}</strong> requires: ${req}.${rec ? ` Recommended: ${rec}.` : ''} Fields marked with <span class="text-saffron-500">*</span> are required.`;
+    tip.innerHTML = `<strong>${typeName}</strong> requires: ${req}.${rec ? ` Recommended: ${rec}.` : ''} Fields marked with <span class="text-saffron-700 dark:text-saffron-400">*</span> are required.`;
     tip.classList.remove('hidden');
   });
 
@@ -156,38 +235,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#field-date').addEventListener('input', onDateInput);
   $('#date-precision').addEventListener('change', onDatePrecisionChange);
   // n.d. toggle — disables date input when active
-  let noDateActive = false;
   $('#btn-no-date').addEventListener('click', () => {
-    noDateActive = !noDateActive;
-    const dateInput = $('#field-date');
-    const precision = $('#date-precision');
-    const btn = $('#btn-no-date');
-
-    if (noDateActive) {
-      dateInput.value = '';
-      dateInput.disabled = true;
-      dateInput.classList.add('opacity-40');
-      precision.disabled = true;
-      precision.classList.add('opacity-40');
-      btn.classList.add('bg-saffron-500', 'text-white', 'border-saffron-500');
-      btn.classList.remove('text-zinc-400', 'bg-zinc-50', 'dark:bg-zinc-800');
-      setDateHint('info', 'No date — citation will show "n.d."');
-    } else {
-      dateInput.disabled = false;
-      dateInput.classList.remove('opacity-40');
-      precision.disabled = false;
-      precision.classList.remove('opacity-40');
-      btn.classList.remove('bg-saffron-500', 'text-white', 'border-saffron-500');
-      btn.classList.add('text-zinc-400', 'bg-zinc-50', 'dark:bg-zinc-800');
-      clearDateHint();
-    }
+    setNoDate(!noDateActive);
     updatePreview();
   });
 
   // Project management
   $('#project-selector').addEventListener('change', onProjectChange);
-  const BTN_OFF = 'px-1.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-500 hover:text-saffron-600 hover:border-saffron-300 transition-colors';
-  const BTN_ON = 'px-1.5 py-1.5 rounded border border-saffron-300 dark:border-saffron-700 bg-saffron-100 dark:bg-saffron-900/30 text-saffron-500 transition-colors';
+  const BTN_OFF = 'px-1.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-saffron-600 hover:border-saffron-300 transition-colors';
+  const BTN_ON = 'px-1.5 py-1.5 rounded border border-saffron-300 dark:border-saffron-700 bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 transition-colors';
 
   $('#btn-new-project').addEventListener('click', () => {
     const form = $('#new-project-form');
@@ -201,7 +257,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#btn-cancel-project').addEventListener('click', () => {
     $('#new-project-form').classList.add('hidden');
     $('#new-project-name').value = '';
-    $('#new-project-style').value = '';
+    CitationFormatter.selectStyle($('#new-project-style'), '');
     $('#btn-add-project').classList.remove('hidden');
     $('#btn-new-project').setAttribute('class', BTN_OFF);
   });
@@ -226,7 +282,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Advanced settings → full options page
   $('#btn-advanced-settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
 
-  // Quick settings: default style
+  // Quick settings: default style. Every style is listed, not just the main editions.
+  CitationFormatter.populateStyleSelect($('#qs-style'), globalStyle || undefined);
+  CitationFormatter.populateStyleSelect($('#new-project-style'), '');
   loadQuickSettings();
   $('#qs-style').addEventListener('change', () => {
     globalStyle = $('#qs-style').value;
@@ -245,9 +303,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       chrome.storage.local.set({ theme });
       applyTheme(theme);
       for (const b of $$('.qs-theme')) {
-        b.className = 'qs-theme flex-1 text-[10px] py-1 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-600 transition-colors';
+        b.className = 'qs-theme flex-1 text-[11px] py-1 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-600 transition-colors';
       }
-      btn.className = 'qs-theme flex-1 text-[10px] py-1 bg-saffron-500 text-white';
+      btn.className = 'qs-theme flex-1 text-[11px] py-1 bg-saffron-500 text-zinc-900';
     });
   }
 
@@ -261,16 +319,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   // In-text toggle — P (parenthetical) / N (narrative)
   $('#btn-parenthetical').addEventListener('click', async () => {
     intextMode = 'parenthetical';
-    $('#btn-parenthetical').setAttribute('class', 'text-[9px] px-1.5 py-0.5 bg-saffron-500 text-white');
-    $('#btn-narrative').setAttribute('class', 'text-[9px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+    $('#btn-parenthetical').setAttribute('class', 'text-[11px] px-2 py-0.5 bg-saffron-500 text-zinc-900');
+    $('#btn-narrative').setAttribute('class', 'text-[11px] px-2 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+    $('#btn-parenthetical').setAttribute('aria-pressed', 'true');
+    $('#btn-narrative').setAttribute('aria-pressed', 'false');
     const item = buildCslItem();
     const intext = await CitationFormatter.formatIntext(item, currentStyle, false);
     if (intext) $('#intext-preview').textContent = intext;
   });
   $('#btn-narrative').addEventListener('click', async () => {
     intextMode = 'narrative';
-    $('#btn-narrative').setAttribute('class', 'text-[9px] px-1.5 py-0.5 bg-saffron-500 text-white');
-    $('#btn-parenthetical').setAttribute('class', 'text-[9px] px-1.5 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+    $('#btn-narrative').setAttribute('class', 'text-[11px] px-2 py-0.5 bg-saffron-500 text-zinc-900');
+    $('#btn-parenthetical').setAttribute('class', 'text-[11px] px-2 py-0.5 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300');
+    $('#btn-narrative').setAttribute('aria-pressed', 'true');
+    $('#btn-parenthetical').setAttribute('aria-pressed', 'false');
     const item = buildCslItem();
     const intext = await CitationFormatter.formatIntext(item, currentStyle, true);
     if (intext) $('#intext-preview').textContent = intext;
@@ -280,15 +342,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   for (const input of $$('input, select')) {
     input.addEventListener('input', debounce(updatePreview, 300));
   }
+  // Typing in the form makes an automatic lookup still running fill only the empty fields
+  for (const input of $$('[id^="field-"], #source-type, #date-precision')) {
+    input.addEventListener('input', (e) => { if (e.isTrusted) _userEdits++; });
+  }
 
-  // Enter key copies bibliography (when not focused on a text field)
+  // Enter copies the bibliography entry when no field or button has focus; Ctrl+Enter
+  // copies from anywhere. Once per keypress, and never while a dialog is open.
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.target.matches('input, textarea, select, button')) {
-      e.preventDefault();
-      copyBibliography();
-    }
-    // Ctrl+Enter copies from anywhere
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    if (e.key !== 'Enter' || e.repeat || document.querySelector('.ibid-dialog-overlay')) return;
+    const fromAnywhere = e.ctrlKey || e.metaKey;
+    if (fromAnywhere || !e.target.matches('input, textarea, select, button')) {
       e.preventDefault();
       copyBibliography();
     }
@@ -324,7 +388,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       await chrome.storage.session.remove(['ibid_link_cite']);
       if (data._error) {
         showState('ready');
-        showHint('sparse', data._error);
+        showHint('sparse', IbidUtils.escapeHtml(data._error));
         return;
       }
       if (data._bulkReady) {
@@ -371,7 +435,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       try {
         await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['shared/identifiers.js', 'content/extractor.js'] });
         if (tab.url?.toLowerCase().match(/\.pdf(\?|#|$)/) || tab.url?.match(/\/pdf\/[\d.]/) || tab.url?.includes('application/pdf')) {
-          await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['shared/identifiers.js', 'content/pdfParser.js', 'content/pdf-extractor.js'] });
+          await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['shared/identifiers.js', 'content/pdf-extractor.js'] });
         }
         injected = true;
       } catch {}
@@ -476,7 +540,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             icon: '📄',
             title: 'PDF Detected',
             message: doi
-              ? `DOI found: <code class="text-[10px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${doi}</code>`
+              ? `DOI found: <code class="text-[11px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${IbidUtils.escapeHtml(doi)}</code>`
               : `No DOI in URL. Scan the PDF to extract metadata, or enter details manually.`,
             buttons: pdfButtons,
           });
@@ -595,7 +659,43 @@ document.addEventListener('DOMContentLoaded', async () => {
 // Field population
 // ---------------------------------------------------------------------------
 
+/**
+ * "n.d." on: the date field is emptied and locked, and the citation shows no date. A new
+ * page or a rescan turns it off again, and a lookup doesn't fill a date while it is on.
+ */
+function setNoDate(active) {
+  noDateActive = !!active;
+  const dateInput = $('#field-date');
+  const precision = $('#date-precision');
+  const btn = $('#btn-no-date');
+  if (!dateInput || !btn) return;
+  dateInput.disabled = noDateActive;
+  dateInput.classList.toggle('opacity-40', noDateActive);
+  precision.disabled = noDateActive;
+  precision.classList.toggle('opacity-40', noDateActive);
+  btn.setAttribute('aria-pressed', String(noDateActive));
+  // Pressed: dark text on saffron (7.8:1), and no hover colours that would lower it
+  for (const c of ['bg-saffron-500', 'text-zinc-900', 'border-saffron-500']) btn.classList.toggle(c, noDateActive);
+  for (const c of ['text-zinc-500', 'dark:text-zinc-400', 'bg-zinc-50', 'dark:bg-zinc-800',
+    'hover:text-saffron-700', 'hover:bg-saffron-50', 'dark:hover:bg-saffron-900/20']) btn.classList.toggle(c, !noDateActive);
+  // No date is a choice, so the date stops being marked as required
+  const dateDot = document.querySelector('label[for="field-date"] .req-dot');
+  if (noDateActive) dateDot?.classList.add('hidden');
+  else if (typeof updateFieldRelevance === 'function' && $('#source-type')) updateFieldRelevance();
+  if (noDateActive) {
+    dateInput.value = '';
+    setDateHint('info', 'No date — citation will show "n.d."');
+  } else {
+    clearDateHint();
+  }
+}
+
 function populateFields(meta) {
+  ++_lookupSeq;
+  // New page details: nothing from an earlier lookup belongs to them
+  _enhancedExtras = {};
+  lookupIdentifier = '';
+  if (noDateActive) setNoDate(false);
   $('#field-title').value = meta.title || '';
   $('#field-authors').value = formatAuthorsForInput(meta.author || []);
   $('#field-date').value = formatDateForInput(meta.issued);
@@ -613,24 +713,24 @@ function populateFields(meta) {
   // DOI field: prefer DOI, then ISBN, then short URL
   const doiVal = meta.DOI || '';
   if (doiVal) {
-    $('#field-doi').value = doiVal;
+    showPageIdentifier(doiVal);
   } else if (meta.ISBN) {
-    $('#field-doi').value = meta.ISBN;
-  } else if (meta.URL && meta.URL.length < 200 && /^https?:\/\//i.test(meta.URL)) {
-    $('#field-doi').value = meta.URL;
+    showPageIdentifier(meta.ISBN);
+  } else if (meta.URL && meta.URL.length <= 2048 && /^https?:\/\//i.test(meta.URL)) {
+    showPageIdentifier(meta.URL);
   } else {
-    $('#field-doi').value = '';
+    showPageIdentifier('');
   }
-  $('#source-type').value = meta.type || 'webpage';
+  $('#source-type').value = IbidUtils.normalizeType(meta.type) || 'webpage';
   const tags = (meta._tags || []).join(', ');
   $('#field-tags').value = tags;
   // Auto-show tags input only if entry has tags
   if (tags) {
     $('#field-tags').classList.remove('hidden');
-    $('#btn-show-tags')?.setAttribute('class', 'px-1.5 py-1.5 rounded border border-saffron-300 dark:border-saffron-700 bg-saffron-100 dark:bg-saffron-900/30 text-saffron-500 transition-colors');
+    $('#btn-show-tags')?.setAttribute('class', 'px-1.5 py-1.5 rounded border border-saffron-300 dark:border-saffron-700 bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 transition-colors');
   } else {
     $('#field-tags').classList.add('hidden');
-    $('#btn-show-tags')?.setAttribute('class', 'px-1.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-400 hover:text-saffron-500 hover:border-saffron-300 transition-colors');
+    $('#btn-show-tags')?.setAttribute('class', 'px-1.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-saffron-500 hover:border-saffron-300 transition-colors');
   }
 
   // Delay type validation — auto-enhance may fill missing fields shortly
@@ -641,16 +741,12 @@ function populateFields(meta) {
   checkIfInLibrary(meta);
 }
 
+// The names last put into the authors field, so unchanged names are saved exactly as found
+let shownAuthors = [];
+
 function formatAuthorsForInput(authors) {
-  return authors
-    .map((a) => {
-      if (a.literal) return a.literal;
-      if (a.family && a.given) return `${a.family}, ${a.given}`;
-      if (a.family) return a.family;
-      return '';
-    })
-    .filter(Boolean)
-    .join('; ');
+  shownAuthors = [...shownAuthors, ...(Array.isArray(authors) ? authors : [])];
+  return IbidUtils.authorsToText(authors);
 }
 
 function formatDateForInput(date) {
@@ -668,6 +764,9 @@ function formatDateForInput(date) {
 
 function buildCslItem() {
   const item = {
+    // Details the form has no field for, so the preview and the saved entry include them.
+    // Not the hidden identifiers of a work the user replaced in the identifier field.
+    ...IbidUtils.pickExtras({ ...pageDetails(), ...lookupDetails() }),
     id: 'current',
     type: $('#source-type').value,
     title: $('#field-title').value,
@@ -682,48 +781,40 @@ function buildCslItem() {
     DOI: undefined,
   };
 
-  const doiOrUrl = $('#field-doi').value.trim();
-  if (doiOrUrl.match(/^10\./)) {
-    // Clean query strings and fragments from DOI
-    const cleanDoi = doiOrUrl.replace(/[?#].*$/, '').replace(/[.,;:)\]}>]+$/, '').trim();
-    item.DOI = cleanDoi;
-    item.URL = `https://doi.org/${cleanDoi}`;
-  } else if (doiOrUrl) {
-    // If URL contains a DOI, extract and clean it
-    const doiInUrl = doiOrUrl.match(/10\.\d{4,}\/[^\s?#]+/);
-    if (doiInUrl) {
-      item.DOI = doiInUrl[0].replace(/[.,;:)\]}>]+$/, '');
-      item.URL = doiOrUrl.replace(/[?#].*$/, '');
-    } else {
-      item.URL = doiOrUrl;
-    }
+  const id = IbidUtils.classifyIdentifier($('#field-doi').value);
+  if (id.kind === 'doi') {
+    item.DOI = id.value;
+    item.URL = id.url;
+  } else if (id.kind === 'isbn') {
+    item.ISBN = id.value;
+  } else if (id.kind === 'pmid') {
+    item.PMID = id.value;
+  } else if (id.kind === 'arxiv') {
+    item.URL = id.url;
+  } else if (id.kind !== 'none') {
+    item.URL = id.value;
   }
 
   return JSON.parse(JSON.stringify(item));
 }
 
 function parseAuthorsInput(str) {
-  if (!str.trim()) return [];
-  return str.split(';').map((part) => {
-    part = part.trim();
-    if (part.includes(',')) {
-      const [family, given] = part.split(',', 2).map((s) => s.trim());
-      return { family, given };
-    }
-    const words = part.split(/\s+/);
-    if (words.length === 1) return { literal: words[0] };
-    const family = words.pop();
-    return { family, given: words.join(' ') };
-  });
+  return IbidUtils.parseAuthorsText(str, shownAuthors);
 }
 
 function parseDateInput(str) {
-  if (!str.trim()) return undefined;
-  const parts = str.split('-').map(Number).filter((n) => !isNaN(n));
-  if (parts.length > 0) {
-    return { 'date-parts': [parts] };
+  const text = str.trim();
+  if (!text) return undefined;
+  // YYYY, YYYY-MM or YYYY-MM-DD; a month or day that doesn't exist is left out
+  if (/^\d{1,4}(-\d{1,2}){0,2}$/.test(text)) {
+    return { 'date-parts': [IbidUtils.validDateParts(text.split('-').map(Number))] };
   }
-  return { literal: str };
+  // Anything else ("Spring 2024", "c. 1850") is kept as written
+  return { literal: text };
+}
+
+function daysInMonth(year, month) {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
 // ---------------------------------------------------------------------------
@@ -731,21 +822,32 @@ function parseDateInput(str) {
 // ---------------------------------------------------------------------------
 
 let _previewTimer = null;
+let _previewSeq = 0;
+let _previewHasCitation = false;
+let _previewNoBib = false; // the style has no bibliography entry, only in-text citations or notes
 async function updatePreview() {
   // Debounce rapid calls (typing, field changes)
   clearTimeout(_previewTimer);
   _previewTimer = setTimeout(() => _doUpdatePreview(), 120);
 }
 
+/** Render the preview from the form as it is now, so Copy never copies stale text. */
+function renderPreviewNow() {
+  clearTimeout(_previewTimer);
+  return _doUpdatePreview();
+}
+
 async function _doUpdatePreview() {
+  const seq = ++_previewSeq; // a slower, older render must not overwrite a newer one
   const item = buildCslItem();
   const bib = $('#citation-preview');
   const intext = $('#intext-preview');
 
   const hasContent = item.title || (item.author && item.author.length > 0) || item.DOI || item.URL;
   if (!hasContent) {
-    bib.innerHTML = '<span class="text-zinc-400 italic">Fill in fields above to see citation preview</span>';
-    intext.innerHTML = '<span class="text-zinc-400 italic">(Author, Year)</span>';
+    _previewHasCitation = false;
+    bib.innerHTML = '<span class="text-zinc-500 dark:text-zinc-400 italic">Fill in fields above to see citation preview</span>';
+    intext.innerHTML = '<span class="text-zinc-500 dark:text-zinc-400 italic">(Author, Year)</span>';
     bib.style.opacity = '1';
     intext.style.opacity = '1';
     return;
@@ -755,14 +857,27 @@ async function _doUpdatePreview() {
   bib.style.opacity = '0.5';
   intext.style.opacity = '0.5';
 
+  let bibHtml, intextText, noBibliography = false, usedFallback = false;
   try {
     const both = await CitationFormatter.formatBoth(item, currentStyle, { html: true, narrative: intextMode === 'narrative' });
-    if (both.bib) bib.textContent = both.bib;
-    if (both.intext) intext.textContent = both.intext;
+    ({ bib: bibHtml, intext: intextText, noBibliography, usedFallback } = both);
   } catch {
-    bib.innerHTML = CitationFormatter.formatBibSync(item, currentStyle, { html: true });
-    intext.textContent = CitationFormatter.formatIntextSync(item, currentStyle, intextMode === 'narrative');
+    bibHtml = CitationFormatter.formatBibSync(item, currentStyle, { html: true });
+    intextText = CitationFormatter.formatIntextSync(item, currentStyle, intextMode === 'narrative');
+    usedFallback = true;
   }
+  if (seq !== _previewSeq) return; // the form changed while this was rendering
+  _previewNoBib = noBibliography;
+  if (noBibliography) {
+    bib.innerHTML = '<span class="text-zinc-500 dark:text-zinc-400 italic">This style has no reference-list entry. It formats in-text citations or notes only.</span>';
+  } else if (bibHtml) {
+    bib.innerHTML = IbidUtils.sanitizeRichText(bibHtml);
+  }
+  if (intextText) intext.textContent = intextText;
+  _previewHasCitation = !!((bibHtml && !noBibliography) || intextText);
+  // Say so when the citation engine wasn't available and a basic formatter was used
+  bib.title = usedFallback ? 'Shown with the basic formatter: the citation engine is not available. Reopen Ibid to try again.' : '';
+  bib.classList.toggle('border-dashed', usedFallback);
 
   // Fade back in
   bib.style.opacity = '1';
@@ -771,7 +886,7 @@ async function _doUpdatePreview() {
 
 // ---------------------------------------------------------------------------
 // Citation formatting — delegated to shared CitationFormatter module
-// (WASM-first with JS fallback, supports all 74 bundled styles)
+// (WASM-first with JS fallback, supports all 68 bundled styles)
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -785,6 +900,7 @@ async function enhanceMetadata() {
     return;
   }
 
+  ++_lookupSeq; // what the user asked for wins over an automatic lookup still running
   // Show loading state
   $('#enhance-icon').classList.add('hidden');
   $('#enhance-spinner').classList.remove('hidden');
@@ -798,7 +914,9 @@ async function enhanceMetadata() {
     });
 
     if (res?.error) {
-      showEnhanceResult('error', res.error);
+      const message = res.error.replace(/^Error:\s*/, '');
+      showEnhanceResult('error', message);
+      if (message.includes('Scholarly API access')) ensureScholarlyPermissions();
       return;
     }
 
@@ -809,6 +927,7 @@ async function enhanceMetadata() {
 
     const resolved = res.resolved;
     let filledCount = 0;
+    const lookupApplied = takeLookup(resolved, identifier);
 
     // Merge: only fill empty fields, track what was filled
     const filled = [];
@@ -823,7 +942,7 @@ async function enhanceMetadata() {
       filled.push('authors');
     }
 
-    if (resolved.issued && !$('#field-date').value.trim()) {
+    if (resolved.issued && !noDateActive && !$('#field-date').value.trim()) {
       $('#field-date').value = formatDateForInput(resolved.issued);
       // Update precision to match
       if (resolved.issued['date-parts']?.[0]) {
@@ -861,10 +980,11 @@ async function enhanceMetadata() {
     if (resolved.DOI) {
       $('#field-doi').value = resolved.DOI;
     }
+    lookupApplied();
 
     if (resolved.type) {
       const typeSelect = $('#source-type');
-      const option = typeSelect.querySelector(`option[value="${resolved.type}"]`);
+      const option = typeSelect.querySelector(`option[value="${CSS.escape(String(resolved.type))}"]`);
       if (option) {
         typeSelect.value = resolved.type;
         filled.push('type');
@@ -912,7 +1032,7 @@ function showEnhanceResult(type, message) {
     error: '<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12"/></svg>',
     info: '<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>',
   };
-  el.innerHTML = `${icons[type] || ''}${message}`;
+  el.innerHTML = `${icons[type] || ''}${IbidUtils.escapeHtml(message)}`;
 
   // Auto-hide after 5 seconds
   setTimeout(() => {
@@ -939,9 +1059,9 @@ function highlightFields(fieldNames) {
     if (!el) continue;
 
     // Flash saffron border
-    el.classList.add('border-saffron-400', 'ring-2', 'ring-saffron-200');
+    el.classList.add('border-saffron-400','ring-2','ring-saffron-200');
     setTimeout(() => {
-      el.classList.remove('border-saffron-400', 'ring-2', 'ring-saffron-200');
+      el.classList.remove('border-saffron-400','ring-2','ring-saffron-200');
     }, 2000);
   }
 }
@@ -950,24 +1070,8 @@ function highlightFields(fieldNames) {
 // Optional host permissions — for scholarly API access (arXiv, Semantic Scholar, etc.)
 // ---------------------------------------------------------------------------
 
-const SCHOLARLY_ORIGINS = [
-  'https://arxiv.org/*',
-  'https://export.arxiv.org/*',
-  'https://api.semanticscholar.org/*',
-  'https://en.wikipedia.org/*',
-  'https://doi.org/*',
-];
-
-async function hasScholarlyPermissions() {
-  try {
-    return await chrome.permissions.contains({ origins: SCHOLARLY_ORIGINS });
-  } catch { return false; }
-}
-
-async function requestScholarlyPermissions() {
-  try {
-    return await chrome.permissions.request({ origins: SCHOLARLY_ORIGINS });
-  } catch { return false; }
+function hasScholarlyPermissions() {
+  return IbidUtils.hasScholarlyAccess();
 }
 
 let _permissionHintLocked = false;
@@ -992,7 +1096,7 @@ async function ensureScholarlyPermissions(forcedHint = false) {
         { label: 'Skip', action: () => {
           // Collapse to hint bar
           _permissionHintLocked = true;
-          const link = `<a href="${settingsUrl}" target="_blank" class="underline text-saffron-600 hover:text-saffron-800">Grant API access in settings</a>`;
+          const link = `<a href="${settingsUrl}" target="_blank" class="underline text-saffron-700 dark:text-saffron-400 hover:text-saffron-800">Allow access in Settings</a>`;
           const bar = $('#hint-bar');
           const text = $('#hint-text');
           if (bar && text) {
@@ -1012,6 +1116,17 @@ async function ensureScholarlyPermissions(forcedHint = false) {
 // ---------------------------------------------------------------------------
 
 async function tryAutoEnhance() {
+  // Settings can turn automatic lookups off: then nothing is sent until the user presses Enhance
+  const { autoLookup } = await chrome.storage.local.get('autoLookup');
+  if (autoLookup === false) return;
+  const seq = ++_lookupSeq;
+  const editsAtStart = _userEdits;
+  // A lookup that comes back after a newer one started is dropped. One that comes back after
+  // the user has typed only fills fields that are still empty, so it never undoes their edits.
+  const apply = (resolved, source, opts = {}) => {
+    if (seq !== _lookupSeq) return;
+    applyResolved(resolved, source, { ...opts, lookedUp: doiField, fillEmptyOnly: opts.fillEmptyOnly || _userEdits !== editsAtStart });
+  };
   const doiField = $('#field-doi').value.trim();
   // Check if DOI field has an actual identifier (not just a URL)
   const isIdentifier = doiField && (
@@ -1027,9 +1142,9 @@ async function tryAutoEnhance() {
     const title = $('#field-title').value.trim();
     if (title && title.length > 15 && !$('#field-authors').value.trim()) {
       try {
-        const res = await chrome.runtime.sendMessage({ action: 'resolveByTitle', title });
+        const res = await chrome.runtime.sendMessage({ action: 'resolveByTitle', title, strict: true });
         if (res?.resolved) {
-          applyResolved(res.resolved, res.source);
+          apply(res.resolved, res.source, { fillEmptyOnly: true });
           if (res.resolved._needsPermissions) await ensureScholarlyPermissions();
           return true;
         }
@@ -1045,7 +1160,7 @@ async function tryAutoEnhance() {
       try {
         const res = await chrome.runtime.sendMessage({ action: 'resolve', identifier: doiField });
         if (res?.resolved) {
-          applyResolved(res.resolved, res.source);
+          apply(res.resolved, res.source);
           if (res.resolved._needsPermissions) await ensureScholarlyPermissions();
           return;
         }
@@ -1064,7 +1179,7 @@ async function tryAutoEnhance() {
   } catch {}
 
   if (result?.resolved) {
-    applyResolved(result.resolved, result.source);
+    apply(result.resolved, result.source);
     if (result.resolved._needsPermissions) await ensureScholarlyPermissions();
     return;
   }
@@ -1079,12 +1194,16 @@ async function tryAutoEnhance() {
   await tryTitleSearch();
 }
 
-function applyResolved(resolved, source) {
+function applyResolved(resolved, source, { fillEmptyOnly = false, lookedUp = $('#field-doi').value.trim() } = {}) {
   const filled = [];
   const current = (sel) => $(sel).value.trim();
   const set = (sel, val, label) => {
+    // A title match is a best guess, so it may add details but never replace them
+    if (fillEmptyOnly && current(sel)) return;
     if (current(sel) !== val) { $(sel).value = val; filled.push(label); }
   };
+
+  const lookupApplied = takeLookup(resolved, lookedUp);
 
   if (resolved.title) {
     const cur = current('#field-title');
@@ -1101,7 +1220,7 @@ function applyResolved(resolved, source) {
     }
   }
 
-  if (resolved.issued) {
+  if (resolved.issued && !noDateActive) {
     const curDate = current('#field-date');
     const resolvedDate = formatDateForInput(resolved.issued);
     if (!curDate || (resolvedDate.length > curDate.length)) {
@@ -1126,11 +1245,15 @@ function applyResolved(resolved, source) {
   if (resolved.page) set('#field-pages', resolved.page, 'pages');
 
   if (resolved.DOI) {
-    $('#field-doi').value = resolved.DOI;
+    const existing = IbidUtils.classifyIdentifier(current('#field-doi')).kind;
+    if (!fillEmptyOnly || existing === 'none' || existing === 'url') {
+      $('#field-doi').value = resolved.DOI;
+    }
   }
-  if (resolved.type) {
-    const opt = $('#source-type').querySelector(`option[value="${resolved.type}"]`);
-    if (opt) $('#source-type').value = resolved.type;
+  lookupApplied();
+  if (resolved.type && (!fillEmptyOnly || $('#source-type').value === 'webpage')) {
+    const opt = $('#source-type').querySelector(`option[value="${CSS.escape(String(IbidUtils.normalizeType(resolved.type)))}"]`);
+    if (opt) $('#source-type').value = opt.value;
   }
 
   if (filled.length > 0) {
@@ -1150,30 +1273,55 @@ function applyResolved(resolved, source) {
 // Actions
 // ---------------------------------------------------------------------------
 
-async function copyBibliography() {
-  const text = $('#citation-preview').textContent;
-  const html = $('#citation-preview').innerHTML;
+let _copying = false;
 
+/** Copy what the preview shows once it is up to date; says so if nothing was copied. */
+async function copyFromPreview(selector, button, { rich }) {
+  if (_copying) return;
+  _copying = true;
   try {
-    const item = new ClipboardItem({
-      'text/plain': new Blob([text], { type: 'text/plain' }),
-      'text/html': new Blob([html], { type: 'text/html' }),
-    });
-    await navigator.clipboard.write([item]);
-    flashButton('#btn-copy-bib', 'Copied!');
-  } catch {
-    await navigator.clipboard.writeText(text);
-    flashButton('#btn-copy-bib', 'Copied!');
+    await renderPreviewNow();
+    if (!_previewHasCitation || (selector === '#citation-preview' && _previewNoBib)) {
+      flashButton(button, 'Nothing to copy');
+      return;
+    }
+    const el = $(selector);
+    const text = el.textContent.trim();
+    try {
+      if (!rich) throw new Error('plain text');
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+        'text/html': new Blob([el.innerHTML], { type: 'text/html' }),
+      })]);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        flashButton(button, 'Copy failed');
+        return;
+      }
+    }
+    flashButton(button, 'Copied!');
+  } finally {
+    _copying = false;
   }
 }
 
-async function copyInText() {
-  const text = $('#intext-preview').textContent;
-  await navigator.clipboard.writeText(text);
-  flashButton('#btn-copy-intext', 'Copied!');
+function copyBibliography() {
+  return copyFromPreview('#citation-preview', '#btn-copy-bib', { rich: true });
 }
 
-async function addToProject() {
+function copyInText() {
+  return copyFromPreview('#intext-preview', '#btn-copy-intext', { rich: false });
+}
+
+/**
+ * Add: saves the form as a new entry. If the work is already saved, it only files the
+ * saved entry into the chosen project; it never changes the saved details.
+ * Update (the in-library badge's button): replaces the saved details with the form,
+ * after showing which ones will change.
+ */
+async function addToProject({ update = false } = {}) {
   // Minimum validation — need at least a title or URL
   const title = $('#field-title').value.trim();
   const url = $('#field-doi').value.trim();
@@ -1189,7 +1337,7 @@ async function addToProject() {
   const missing = [];
   if (!title) missing.push('title');
   if (!authors) missing.push('author');
-  if (!date) missing.push('date');
+  if (!date && !noDateActive) missing.push('date'); // "n.d." is an answer, not a gap
 
   if (missing.length > 0) {
     const proceed = await ibidConfirm(
@@ -1201,7 +1349,7 @@ async function addToProject() {
   }
 
   const item = buildCslItem();
-  item._sourceUrl = currentMetadata?.URL || '';
+  item._sourceUrl = IbidUtils.safeHttpUrl(currentMetadata?.URL) || '';
 
   // Parse tags from input
   const tagsInput = $('#field-tags').value.trim();
@@ -1214,40 +1362,121 @@ async function addToProject() {
     item._projectIds = [projectId];
   }
 
-  const stored = await chrome.storage.local.get(['citations']);
-  const citations = stored.citations || [];
+  let { citations = [] } = await chrome.storage.local.get(['citations']);
 
-  // If updating existing entry
-  if (existingCitationId) {
-    const idx = citations.findIndex(c => c.id === existingCitationId);
-    if (idx >= 0) {
-      item.id = existingCitationId;
-      item._dateAdded = citations[idx]._dateAdded;
-      item._dateModified = new Date().toISOString();
-      // Merge tags: keep existing + add new from input
-      const existingTags = citations[idx]._tags || [];
-      const newTags = item._tags || [];
-      item._tags = [...new Set([...existingTags, ...newTags])];
-      item._notes = citations[idx]._notes;
-      item._quotes = citations[idx]._quotes;
-      item._starred = citations[idx]._starred;
-      if (projectId !== 'new') item._projectIds = [projectId];
-      citations[idx] = item;
-      await chrome.storage.local.set({ citations });
-      flashButton('#btn-add-project', 'Updated!', true);
-      cacheCurrentFields();
+  if (update) {
+    const target = existingMatch;
+    const gone = 'The saved citation changed or was removed since this popup opened, so nothing was updated. Open the popup again to see it.';
+    const idx = target ? IbidUtils.indexOfRef(citations, target.ref, target.entry) : -1;
+    if (idx < 0) {
+      showEnhanceResult('error', gone);
       return;
     }
+    const saved = citations[idx];
+    // The form must still be the work that was matched: an edited address, title, type or
+    // identifier can make it another saved work (or none). Then nothing is replaced until
+    // the user has seen what it matches now.
+    const nowIdx = IbidUtils.findSavedMatch(item, citations, { loose: true });
+    if (nowIdx !== idx) {
+      await checkIfInLibrary(item);
+      const other = citations[nowIdx];
+      showEnhanceResult('error', other
+        ? `These details now match a different saved citation, "${String(other.title || 'Untitled').slice(0, 80)}", so nothing was updated. Check it, then press Update again if that is the one to change.`
+        : `These details no longer match the saved citation "${String(saved.title || 'Untitled').slice(0, 80)}", so nothing was updated. Use Add to save them as a new citation.`);
+      return;
+    }
+    const merged = IbidUtils.mergeIntoExisting(saved, item, { projectId });
+    const changes = IbidUtils.describeChanges(saved, merged);
+    if (changes.length === 0) {
+      showEnhanceResult('info', 'The saved citation already matches these details.');
+      return;
+    }
+    // Name the saved entry, and say plainly when its identity (DOI, ISBN, title) would change
+    const savedTitle = String(saved.title || 'Untitled');
+    const newDoi = item.DOI && saved.DOI && String(item.DOI).toLowerCase() !== String(saved.DOI).toLowerCase();
+    const identity = ['DOI', 'ISBN', 'PMID', 'Title'].filter((label) => changes.includes(label));
+    let message = `Saved citation: "${savedTitle}". These saved details will be replaced with the ones shown here: ${changes.join(', ')}.`;
+    if (newDoi) message += ` Its DOI changes from ${saved.DOI} to ${item.DOI}: only continue if the saved one has the wrong DOI. To keep both, use Add instead.`;
+    const proceed = await ibidConfirm('Update saved citation?', message, { confirmText: 'Update', danger: Boolean(newDoi) });
+    if (!proceed) return;
+    // The library is read again: it may have changed while the dialog was open
+    let found = false;
+    try {
+      await IbidUtils.updateCitations((list) => {
+        const latest = IbidUtils.indexOfRef(list, target.ref, target.entry);
+        if (latest < 0) return null;
+        found = true;
+        list[latest] = IbidUtils.mergeIntoExisting(list[latest], item, { projectId });
+        return list;
+      }, identity.length ? { snapshotReason: `Before updating "${savedTitle.slice(0, 60)}" from the popup` } : {});
+    } catch (err) {
+      showEnhanceResult('error', err.message);
+      return;
+    }
+    if (!found) {
+      showEnhanceResult('error', gone);
+      return;
+    }
+    flashButton('#btn-add-project', 'Updated!', true);
+    cacheCurrentFields();
+    // Match the updated entry, so a second Update acts on its new version
+    checkIfInLibrary(item);
+    return;
   }
 
-  // New entry
+  // Already saved: file it into this project without touching its details
+  const savedIdx = IbidUtils.findSavedMatch(item, citations);
+  if (savedIdx >= 0 && projectId !== 'new') {
+    const saved = citations[savedIdx];
+    const savedProjects = Array.isArray(saved._projectIds) && saved._projectIds.length
+      ? saved._projectIds : [saved._project || 'default'];
+    if (!savedProjects.includes(projectId)) {
+      try {
+        await IbidUtils.updateCitations((list) => {
+          const i = IbidUtils.findSavedMatch(item, list);
+          if (i < 0) return null;
+          const entry = list[i];
+          const projects = Array.isArray(entry._projectIds) && entry._projectIds.length
+            ? entry._projectIds : [entry._project || 'default'];
+          const tags = [...new Set([...(Array.isArray(entry._tags) ? entry._tags : []), ...(item._tags || [])])];
+          list[i] = {
+            ...entry,
+            _projectIds: [...new Set([...projects, projectId])],
+            ...(tags.length ? { _tags: tags } : {}),
+          };
+          return list;
+        });
+      } catch (err) {
+        showEnhanceResult('error', err.message);
+        return;
+      }
+      flashButton('#btn-add-project', 'Added!', true);
+      showEnhanceResult('info', 'Added your saved citation to this project. Its details were not changed; use Update to change them.');
+      checkIfInLibrary(item);
+      return;
+    }
+    const again = await ibidConfirm(
+      'Already in this project',
+      'This citation is already saved here. Add it again as a separate citation? To change the saved one, use Update instead.',
+      { confirmText: 'Add as new' }
+    );
+    if (!again) return;
+    await saveNewEntry(item, citations);
+    return;
+  }
+
+  await saveNewEntry(item, citations, { checkDuplicates: true });
+}
+
+/** `citations` is only used to look for duplicates; the save reads the latest library. */
+async function saveNewEntry(item, citations, { checkDuplicates = false } = {}) {
   item.id = crypto.randomUUID();
   item._dateAdded = new Date().toISOString();
 
   // Duplicate detection
-  const dup = findDuplicate(item, citations);
+  const dup = checkDuplicates ? IbidUtils.findDuplicate(item, citations) : null;
   if (dup) {
-    const dupInfo = dup.title ? `"${dup.title.slice(0, 50)}..."` : dup.id;
+    const dupInfo = dup.title ? `"${String(dup.title).slice(0, 50)}..."` : dup.id;
     const proceed = await ibidConfirm(
       'Possible duplicate',
       `${dupInfo} already exists in your library. Add anyway?`,
@@ -1258,62 +1487,47 @@ async function addToProject() {
     }
   }
 
-  citations.push(item);
-  await chrome.storage.local.set({ citations });
+  try {
+    await IbidUtils.updateCitations((list) => [...list, item]);
+  } catch (err) {
+    showEnhanceResult('error', err.message);
+    return;
+  }
 
   flashButton('#btn-add-project', 'Added!', true);
-  checkIfInLibrary(currentMetadata);
-}
-
-function findDuplicate(newItem, existing) {
-  for (const ex of existing) {
-    // Exact DOI match
-    if (newItem.DOI && ex.DOI && newItem.DOI.toLowerCase() === ex.DOI.toLowerCase()) {
-      return ex;
-    }
-    // Exact ISBN match
-    if (newItem.ISBN && ex.ISBN && newItem.ISBN.replace(/[-\s]/g, '') === ex.ISBN.replace(/[-\s]/g, '')) {
-      return ex;
-    }
-    // Exact URL match (excluding generic URLs)
-    if (newItem.URL && ex.URL && newItem.URL === ex.URL && !newItem.URL.match(/^https?:\/\/(www\.)?(google|bing|yahoo)\./)) {
-      return ex;
-    }
-    // Fuzzy title match (normalized, >90% similar)
-    if (newItem.title && ex.title) {
-      const a = normalizeTitle(newItem.title);
-      const b = normalizeTitle(ex.title);
-      if (a.length > 10 && b.length > 10 && a === b) {
-        return ex;
-      }
-    }
-  }
-  return null;
-}
-
-function normalizeTitle(t) {
-  return t.toLowerCase().replace(/[^a-z0-9]/g, '').trim();
+  // The saved work, which may not be the page the popup opened on
+  checkIfInLibrary(item);
 }
 
 function onStyleChange() {
   currentStyle = $('#style-selector').value;
-
-  // If a project is selected and it has its own style, update the project style
-  const project = projects.find((p) => p.id === currentProjectId);
-  if (project && currentProjectId !== 'default') {
-    project.defaultStyle = currentStyle;
-    chrome.storage.local.set({ projects });
-    updateStyleSource('Project');
-  } else {
-    // Update global default
-    globalStyle = currentStyle;
-    chrome.storage.local.set({ defaultStyle: currentStyle });
-    updateStyleSource('Global');
-  }
-
-  // Sync quick settings dropdown
-  $('#qs-style').value = currentStyle;
+  saveStyleChoice(currentStyle);
+  CitationFormatter.selectStyle($('#qs-style'), currentStyle);
   updatePreview();
+}
+
+/**
+ * Keep a style picked in the popup. A project that has its own style keeps the choice (the
+ * badge says "Project"); otherwise it becomes the default style. Projects are read again
+ * under the library lock, so a project changed in another page meanwhile isn't undone.
+ */
+async function saveStyleChoice(styleId) {
+  const projectId = currentProjectId;
+  const target = await IbidUtils.withLibraryLock(async () => {
+    const { projects: saved = [] } = await chrome.storage.local.get('projects');
+    const list = Array.isArray(saved) ? saved : [];
+    const project = list.find((p) => p?.id === projectId);
+    if (projectId !== 'default' && project?.defaultStyle) {
+      project.defaultStyle = styleId;
+      await chrome.storage.local.set({ projects: list });
+      projects = list;
+      return 'Project';
+    }
+    await chrome.storage.local.set({ defaultStyle: styleId });
+    return 'Global';
+  });
+  if (target === 'Global') globalStyle = styleId;
+  updateStyleSource(target);
 }
 
 // ---------------------------------------------------------------------------
@@ -1377,6 +1591,13 @@ function validateDateInput(raw) {
     return;
   }
 
+  // Words ("Spring 2024", "c. 1850") are kept as written
+  if (!/^\d{1,4}(-\d{0,2}){0,2}$/.test(raw)) {
+    setDateHint(/\d{4}/.test(raw) ? 'info' : 'warn', /\d{4}/.test(raw)
+      ? 'Kept as written'
+      : 'No year found. Use YYYY, YYYY-MM or YYYY-MM-DD, or words such as Spring 2024');
+    return;
+  }
   const parts = raw.split('-');
   const year = parseInt(parts[0], 10);
 
@@ -1402,11 +1623,12 @@ function validateDateInput(raw) {
       return;
     }
 
-    // Day validation
+    // Day validation, against the length of that month
     if (parts.length >= 3) {
       const day = parseInt(parts[2], 10);
-      if (isNaN(day) || day < 1 || day > 31) {
-        setDateHint('warn', 'Invalid day (1-31)');
+      const last = daysInMonth(year, month);
+      if (isNaN(day) || day < 1 || day > last) {
+        setDateHint('warn', `That month has ${last} days. The day will be left out.`);
         return;
       }
     }
@@ -1420,9 +1642,9 @@ function setDateHint(type, msg) {
   const el = $('#date-hint');
   el.classList.remove('hidden');
   if (type === 'warn') {
-    el.setAttribute('class', 'mt-0.5 text-[10px] text-amber-600 dark:text-amber-400');
+    el.setAttribute('class', 'mt-0.5 text-[11px] text-amber-600 dark:text-amber-400');
   } else {
-    el.setAttribute('class', 'mt-0.5 text-[10px] text-zinc-400 dark:text-zinc-500');
+    el.setAttribute('class', 'mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-500');
   }
   el.textContent = msg;
 }
@@ -1455,27 +1677,32 @@ function updateFieldRelevance() {
     const input = el.querySelector('input, select');
 
     if (allRequired.has(field)) {
-      // Required — show dot, full opacity
-      if (dot) dot.classList.remove('hidden');
-      if (label) label.classList.remove('text-zinc-300', 'dark:text-zinc-600');
-      if (label) label.classList.add('text-zinc-400');
-      el.classList.remove('opacity-50');
+      // Required — show dot, full opacity (not for the date once "n.d." is chosen)
+      if (dot) dot.classList.toggle('hidden', field === 'issued' && noDateActive);
+      if (label) label.classList.remove('text-zinc-300','dark:text-zinc-600');
+      if (label) label.classList.add('text-zinc-500', 'dark:text-zinc-400');
+      el.classList.remove('opacity-50', 'field-optional');
+      el.removeAttribute('title');
     } else if (allRecommended.has(field)) {
       // Recommended — no dot, full opacity
       if (dot) dot.classList.add('hidden');
-      if (label) label.classList.remove('text-zinc-300', 'dark:text-zinc-600');
-      if (label) label.classList.add('text-zinc-400');
-      el.classList.remove('opacity-50');
+      if (label) label.classList.remove('text-zinc-300','dark:text-zinc-600');
+      if (label) label.classList.add('text-zinc-500', 'dark:text-zinc-400');
+      el.classList.remove('opacity-50', 'field-optional');
+      el.removeAttribute('title');
     } else {
-      // Irrelevant — no dot, dimmed
+      // Not usually needed for this type: a dashed outline sets it apart. It is not faded,
+      // since it can still be filled in and must stay readable.
       if (dot) dot.classList.add('hidden');
-      el.classList.add('opacity-50');
+      el.classList.remove('opacity-50');
+      el.classList.add('field-optional');
+      el.title = 'Not usually needed for this type of source';
     }
   }
 
   // URL/DOI is always relevant
   const doiField = $('[data-field="DOI"]');
-  if (doiField) doiField.classList.remove('opacity-50');
+  if (doiField) { doiField.classList.remove('opacity-50', 'field-optional'); doiField.removeAttribute('title'); }
 }
 
 // ---------------------------------------------------------------------------
@@ -1619,10 +1846,10 @@ function updateConfidence(type) {
   const el = $('#confidence');
   if (confidence) {
     el.textContent = confidence;
-    el.className = 'text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400';
+    el.className = 'text-[11px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-400';
   } else {
     el.textContent = 'manual';
-    el.className = 'text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-400';
+    el.className = 'text-[11px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400';
   }
 }
 
@@ -1680,6 +1907,8 @@ $('#style-picker-btn').addEventListener('click', (e) => {
     $('#style-search-input').value = '';
     $('#style-search-input').focus();
     renderStyleList('');
+    // The list opens inside the scrolling form: bring all of it into view
+    dd.scrollIntoView({ block: 'nearest' });
   }
 });
 
@@ -1718,7 +1947,7 @@ function renderStyleList(query) {
 
   // Recent section (only if no search query)
   if (!query && recent.length > 0) {
-    html += `<div class="px-2.5 py-1 text-[9px] font-semibold text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">Recent</div>`;
+    html += `<div class="px-2.5 py-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">Recent</div>`;
     html += recent.map(s => styleItemHtml(s, true)).join('');
     html += `<div class="border-t border-zinc-100 dark:border-zinc-700"></div>`;
   }
@@ -1732,19 +1961,19 @@ function renderStyleList(query) {
       groups[g].push(s);
     }
     const sortedGroups = Object.keys(groups).sort();
-    html += `<div class="px-2.5 py-1 text-[9px] font-semibold text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">All Styles (${allStyles.length})</div>`;
+    html += `<div class="px-2.5 py-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50 sticky top-0">All Styles (${allStyles.length})</div>`;
     for (const g of sortedGroups) {
-      html += `<div class="px-2.5 py-0.5 text-[9px] font-medium text-zinc-400 bg-zinc-50/50 dark:bg-zinc-900/30">${g}</div>`;
+      html += `<div class="px-2.5 py-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 bg-zinc-50/50 dark:bg-zinc-900/30">${IbidUtils.escapeHtml(g)}</div>`;
       html += groups[g].map(s => styleItemHtml(s, false)).join('');
     }
   } else {
     if (filtered.length === 0) {
-      html += `<div class="px-3 py-2 text-center text-xs text-zinc-400">No bundled styles match "${query}"</div>`;
-      html += `<div id="popup-remote-results"><div class="px-3 py-2 text-[10px] text-zinc-400 text-center">Searching 2600+ CSL styles online...</div></div>`;
+      html += `<div class="px-3 py-2 text-center text-xs text-zinc-500 dark:text-zinc-400">No bundled styles match "${IbidUtils.escapeHtml(query)}"</div>`;
+      html += `<div id="popup-remote-results"><div class="px-3 py-2 text-[11px] text-zinc-500 dark:text-zinc-400 text-center">Searching 2600+ CSL styles online...</div></div>`;
       // Async remote search
       searchRemotePopup(query);
     } else {
-      html += `<div class="px-2.5 py-1 text-[9px] text-zinc-400">${filtered.length} result${filtered.length !== 1 ? 's' : ''}</div>`;
+      html += `<div class="px-2.5 py-1 text-[11px] text-zinc-500 dark:text-zinc-400">${filtered.length} result${filtered.length !== 1 ? 's' : ''}</div>`;
       html += filtered.map(s => styleItemHtml(s, false)).join('');
     }
   }
@@ -1790,56 +2019,54 @@ async function searchRemotePopup(query) {
     const container = $('#popup-remote-results');
     if (!container) return;
     if (!res?.styles?.length) {
-      container.innerHTML = `<div class="px-3 py-3 text-center text-xs text-zinc-400">No styles found for "${query}"</div>`;
+      container.innerHTML = `<div class="px-3 py-3 text-center text-xs text-zinc-500 dark:text-zinc-400">No styles found for "${IbidUtils.escapeHtml(query)}"</div>`;
       return;
     }
-    let html = `<div class="px-2.5 py-1 text-[9px] font-semibold text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50">Online (${res.styles.length} results)</div>`;
+    let html = `<div class="px-2.5 py-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider bg-zinc-50 dark:bg-zinc-900/50">Online (${res.styles.length} results)</div>`;
     for (const s of res.styles) {
       if (allStyles.find(ls => ls.id === s.id)) continue;
-      html += `<button class="download-style-btn w-full text-left px-3 py-1.5 text-xs flex items-center justify-between gap-1 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 text-zinc-700 dark:text-zinc-300 transition-colors" data-id="${s.id}" data-name="${s.name}">
-        <span class="truncate">${s.name}</span>
-        <span class="text-[9px] px-1 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-600 dark:text-saffron-400 shrink-0">download</span>
+      html += `<button class="download-style-btn w-full text-left px-3 py-1.5 text-xs flex items-center justify-between gap-1 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 text-zinc-700 dark:text-zinc-300 transition-colors" data-id="${IbidUtils.escapeHtml(s.id)}" data-name="${IbidUtils.escapeHtml(s.name)}">
+        <span class="truncate">${IbidUtils.escapeHtml(s.name)}</span>
+        <span class="text-[11px] px-1 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400 shrink-0">download</span>
       </button>`;
     }
     container.innerHTML = html;
     bindPopupDownloadButtons();
   } catch {
     const container = $('#popup-remote-results');
-    if (container) container.innerHTML = `<div class="px-3 py-3 text-center text-xs text-zinc-400">Search unavailable offline</div>`;
+    if (container) container.innerHTML = `<div class="px-3 py-3 text-center text-xs text-zinc-500 dark:text-zinc-400">Search unavailable offline</div>`;
   }
 }
 
 function styleItemHtml(s, isRecent) {
-  const isActive = s.id === currentStyle;
-  return `<button class="style-item w-full text-left px-3 py-1.5 text-xs flex items-center justify-between gap-1 transition-colors ${isActive ? 'bg-saffron-50 dark:bg-saffron-900/20 text-saffron-700 dark:text-saffron-400 font-medium' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50 text-zinc-700 dark:text-zinc-300'}" data-id="${s.id}" data-name="${s.name}">
-    <span class="truncate">${s.name}</span>
-    <span class="text-[9px] px-1 py-0.5 rounded shrink-0 ${isActive ? 'bg-saffron-200 dark:bg-saffron-800 text-saffron-700 dark:text-saffron-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-400'}">${s.field || 'generic'}</span>
+  const isActive = s.id === IbidUtils.canonicalStyleId(currentStyle);
+  return `<button class="style-item w-full text-left px-3 py-1.5 text-xs flex items-center justify-between gap-1 transition-colors ${isActive ? 'bg-saffron-50 dark:bg-saffron-900/20 text-saffron-700 dark:text-saffron-400 font-medium' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50 text-zinc-700 dark:text-zinc-300'}" data-id="${IbidUtils.escapeHtml(s.id)}" data-name="${IbidUtils.escapeHtml(s.name)}">
+    <span class="truncate">${IbidUtils.escapeHtml(s.name)}</span>
+    <span class="text-[11px] px-1 py-0.5 rounded shrink-0 ${isActive ? 'bg-saffron-200 dark:bg-saffron-800 text-saffron-700 dark:text-saffron-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'}">${IbidUtils.escapeHtml(s.field || 'generic')}</span>
   </button>`;
 }
 
 function selectStyle(styleId, styleName) {
   currentStyle = styleId;
-  $('#style-selector').value = styleId;
+  CitationFormatter.selectStyle($('#style-selector'), styleId);
   updatePickerLabel();
   $('#style-picker-dropdown').classList.add('hidden');
 
   // Track usage
   recentStyleIds = [styleId, ...recentStyleIds.filter(id => id !== styleId)].slice(0, 8);
-  chrome.storage.local.set({ recentStyles: recentStyleIds, defaultStyle: currentStyle });
+  chrome.storage.local.set({ recentStyles: recentStyleIds });
 
-  // Sync quick settings
-  const qsStyle = $('#qs-style');
-  if (qsStyle.querySelector(`option[value="${styleId}"]`)) {
-    qsStyle.value = styleId;
-  }
+  saveStyleChoice(styleId);
+  CitationFormatter.selectStyle($('#qs-style'), styleId);
 
   updatePreview();
   updateFieldRelevance();
 }
 
 function updatePickerLabel() {
-  const style = allStyles.find(s => s.id === currentStyle);
-  $('#style-picker-label').textContent = style?.name || currentStyle;
+  const style = allStyles.find(s => s.id === IbidUtils.canonicalStyleId(currentStyle));
+  const fixedNames = { mla8: 'MLA 8th Edition' };
+  $('#style-picker-label').textContent = style?.name || fixedNames[currentStyle] || currentStyle;
 }
 
 // Initialize on load
@@ -1885,6 +2112,10 @@ function extractLocalFileMeta(tab) {
 }
 
 function showState(state) {
+  // Once the form (or an error) is showing, the loading overlay is done: every path that
+  // ends here closes it, so it can't be left covering a ready form. A lookup that starts
+  // afterwards shows progress again itself.
+  if (state !== 'loading') hideProgress();
   $('#state-loading').classList.toggle('hidden', state !== 'loading');
   $('#state-ready').classList.toggle('hidden', state !== 'ready');
   $('#state-error').classList.toggle('hidden', state !== 'error');
@@ -1913,7 +2144,7 @@ function showHint(type, message) {
     },
     enhancing: {
       bar: 'bg-saffron-50 dark:bg-saffron-900/15 border-saffron-200 dark:border-saffron-800 text-saffron-700 dark:text-saffron-400',
-      icon: 'text-saffron-500',
+      icon: 'text-saffron-700 dark:text-saffron-400',
     },
     info: {
       bar: 'bg-blue-50 dark:bg-blue-900/15 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-400',
@@ -1956,7 +2187,7 @@ async function extractPdfViaServiceWorker(url) {
         || header.match(/\b(10\.\d{4,}\/[^\s<>"{}|\\^~\[\]`]+)/);
       if (textDoi) {
         currentMetadata.DOI = textDoi[1].replace(/[.,;:)\]}>]+$/, '');
-        $('#field-doi').value = currentMetadata.DOI;
+        showPageIdentifier(currentMetadata.DOI);
       }
       const lines = header.split('\n').map(l => l.trim()).filter(l => l.length > 10 && l.length < 200);
       if (lines.length > 0 && (!currentMetadata.title || currentMetadata.title.length < 30)) {
@@ -1968,11 +2199,11 @@ async function extractPdfViaServiceWorker(url) {
   populateFields(currentMetadata);
   showState('ready');
   if (currentMetadata.DOI) {
-    updateProgress('Resolving DOI...', currentMetadata.DOI);
+    showProgress('Resolving DOI...', currentMetadata.DOI);
     await tryAutoEnhance();
     hideProgress();
   } else if (currentMetadata.title && currentMetadata.title.length > 15) {
-    updateProgress('Searching by title...');
+    showProgress('Searching by title...');
     await tryAutoEnhance();
     hideProgress();
   } else {
@@ -2013,7 +2244,7 @@ async function rescanPage() {
         const am = pageUrl.match(/arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})/);
         if (am) doi = '10.48550/arXiv.' + am[1];
       }
-      if (doi) { currentMetadata.DOI = doi; $('#field-doi').value = doi; }
+      if (doi) { currentMetadata.DOI = doi; showPageIdentifier(doi); }
 
       const pdfButtons = [];
       if (doi) {
@@ -2040,7 +2271,7 @@ async function rescanPage() {
       showActionCard({
         icon: '📄',
         title: 'Rescan PDF',
-        message: doi ? `DOI: <code class="text-[10px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${doi}</code>` : 'Choose how to extract metadata.',
+        message: doi ? `DOI: <code class="text-[11px] bg-zinc-100 dark:bg-zinc-700 px-1 rounded">${IbidUtils.escapeHtml(doi)}</code>` : 'Choose how to extract metadata.',
         buttons: pdfButtons,
       });
       return;
@@ -2058,7 +2289,7 @@ async function rescanPage() {
       if (isPdf) {
         await chrome.scripting.executeScript({
           target: { tabId: tab.id },
-          files: ['content/pdfParser.js', 'content/pdf-extractor.js'],
+          files: ['content/pdf-extractor.js'],
         });
       }
     } catch (e) { /* may already be injected or restricted page */ }
@@ -2085,6 +2316,7 @@ async function rescanPage() {
     hideProgress();
     if (metadata) {
       currentMetadata = metadata;
+      _enhancedExtras = {};
       populateFields(currentMetadata);
       dismissHint();
       showEnhanceResult('success', 'Page rescanned — fields refreshed');
@@ -2102,14 +2334,21 @@ async function rescanPage() {
     }
   } catch (err) {
     hideProgress();
-    showHint('sparse', `Rescan failed: ${err.message}`);
+    showHint('sparse', `Rescan failed: ${IbidUtils.escapeHtml(err.message)}`);
   }
 }
 
 // Cache current field values for this tab (survives popup close/reopen)
 // Check if current page's citation already exists in library
+/** The work in the form, as matching sees it: typed identifier or address, title and type. */
+function formMatchItem() {
+  const item = buildCslItem();
+  item._sourceUrl = IbidUtils.safeHttpUrl(currentMetadata?.URL) || '';
+  return item;
+}
+
 async function checkIfInLibrary(meta) {
-  existingCitationId = null;
+  existingMatch = null;
   const badge = $('#in-library-badge');
   const addBtn = $('#btn-add-project');
   const addLabel = $('#add-label');
@@ -2117,38 +2356,38 @@ async function checkIfInLibrary(meta) {
 
   try {
     const { citations = [] } = await chrome.storage.local.get(['citations']);
-    const url = meta?.URL || meta?.DOI || '';
-    const doi = meta?.DOI || '';
-
-    const match = citations.find(c => {
-      if (doi && c.DOI && doi.toLowerCase() === c.DOI.toLowerCase()) return true;
-      if (url && c.URL && url === c.URL) return true;
-      if (url && c._sourceUrl && url === c._sourceUrl) return true;
-      return false;
-    });
+    const pageItem = {
+      DOI: meta?.DOI, ISBN: meta?.ISBN, URL: meta?.URL, _sourceUrl: meta?._sourceUrl || meta?.URL,
+      type: meta?.type, title: meta?.title,
+    };
+    const matchIdx = IbidUtils.findSavedMatch(pageItem, citations, { loose: true });
+    const match = citations[matchIdx];
 
     if (match) {
-      existingCitationId = match.id;
+      existingMatch = { ref: IbidUtils.citationRefs(citations)[matchIdx], entry: match };
       if (badge) badge.classList.remove('hidden');
       // Show which project it's in
       const projectLabel = $('#in-library-project');
       if (projectLabel) {
-        const projId = match._projectIds?.[0] || match._project || 'default';
+        // The project chosen in the popup, if the entry is in it; otherwise its first project
+        const inProjects = Array.isArray(match._projectIds) && match._projectIds.length ? match._projectIds : [match._project || 'default'];
+        const chosen = $('#project-selector')?.value;
+        const projId = inProjects.includes(chosen) ? chosen : inProjects[0];
         const { projects = [] } = await chrome.storage.local.get(['projects']);
         const proj = projects.find(p => p.id === projId);
         projectLabel.textContent = proj ? `In "${proj.name}"` : 'In library';
       }
       // Keep Add button as "Add" so user can still add to a different project
       // The Update button in the badge handles updating the existing entry
-      if (addLabel) addLabel.textContent = 'Add';
+      if (addLabel) setButtonLabel(addLabel, 'Add');
       if (addIcon) addIcon.innerHTML = '<path d="M12 5v14M5 12h14"/>';
     } else {
-      existingCitationId = null;
+      existingMatch = null;
       if (badge) badge.classList.add('hidden');
-      if (addLabel) addLabel.textContent = 'Add';
+      if (addLabel) setButtonLabel(addLabel, 'Add');
       if (addIcon) addIcon.innerHTML = '<path d="M12 5v14M5 12h14"/>';
-      addBtn?.classList.remove('bg-emerald-500', 'hover:bg-emerald-600');
-      addBtn?.classList.add('bg-saffron-500', 'hover:bg-saffron-600');
+      addBtn?.classList.remove('bg-emerald-500','hover:bg-emerald-600');
+      addBtn?.classList.add('bg-saffron-500','hover:bg-saffron-600');
     }
   } catch {
     // Storage error — ignore
@@ -2162,7 +2401,8 @@ async function cacheCurrentFields() {
 
     const cacheKey = `ibid_cache_${tab.id}`;
     const metadata = {
-      ...currentMetadata,
+      ...pageDetails(),
+      ...lookupDetails(),
       // Capture current field values (may have been edited or enhanced)
       title: $('#field-title').value || currentMetadata?.title,
       author: parseAuthorsInput($('#field-authors').value),
@@ -2176,12 +2416,11 @@ async function cacheCurrentFields() {
     };
 
     // Extract DOI/URL from field
-    const doiVal = $('#field-doi').value.trim();
-    if (doiVal.match(/^10\./)) {
-      metadata.DOI = doiVal.replace(/[?#].*$/, '');
-    } else if (doiVal) {
-      metadata.URL = doiVal;
-    }
+    const id = IbidUtils.classifyIdentifier($('#field-doi').value);
+    if (id.kind === 'doi') metadata.DOI = id.value;
+    else if (id.kind === 'isbn') metadata.ISBN = id.value;
+    else if (id.kind === 'pmid') metadata.PMID = id.value;
+    else if (id.kind === 'url') metadata.URL = id.value;
 
     await chrome.storage.session.set({
       [cacheKey]: { url: tab.url, metadata, timestamp: Date.now() }
@@ -2191,16 +2430,28 @@ async function cacheCurrentFields() {
   }
 }
 
+/** Set a button label's text; during a flash, the text it goes back to afterwards. */
+function setButtonLabel(label, text) {
+  if (label._flashOriginal !== undefined) label._flashOriginal = text;
+  else label.textContent = text;
+}
+
 function flashButton(selector, text, success = false) {
-  const btn = $(selector);
-  const original = btn.textContent;
-  btn.textContent = text;
+  const btn = typeof selector === 'string' ? $(selector) : selector;
+  if (!btn) return;
+  // Only the label's text changes: the icon and the label element itself stay, so code that
+  // updates the label (checkIfInLibrary) keeps working, and a second flash restores correctly
+  const label = btn.querySelector('[data-flash-label]') || btn;
+  if (label._flashOriginal === undefined) label._flashOriginal = label.textContent;
+  clearTimeout(btn._flashTimer);
+  label.textContent = text;
   if (success) {
     btn.classList.add('bg-emerald-500');
     btn.classList.remove('bg-saffron-500');
   }
-  setTimeout(() => {
-    btn.textContent = original;
+  btn._flashTimer = setTimeout(() => {
+    label.textContent = label._flashOriginal;
+    label._flashOriginal = undefined;
     if (success) {
       btn.classList.remove('bg-emerald-500');
       btn.classList.add('bg-saffron-500');
@@ -2257,19 +2508,22 @@ function resolveStyle() {
     currentStyle = globalStyle;
     updateStyleSource('Global');
   }
-  $('#style-selector').value = currentStyle;
-  $('#qs-style').value = currentStyle;
+  CitationFormatter.selectStyle($('#style-selector'), currentStyle);
+  CitationFormatter.selectStyle($('#qs-style'), currentStyle);
   if (typeof updatePickerLabel === 'function') updatePickerLabel();
 }
 
 function updateStyleSource(source) {
   const badge = $('#style-source');
   badge.textContent = source;
+  badge.title = source === 'Project'
+    ? 'This project has its own style: picking a style changes the project\'s style'
+    : 'Picking a style changes your default style';
   badge.classList.remove('hidden');
   if (source === 'Project') {
-    badge.className = 'text-[10px] font-medium px-1.5 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-600 dark:text-saffron-400';
+    badge.className = 'text-[11px] font-medium px-1.5 py-0.5 rounded bg-saffron-100 dark:bg-saffron-900/30 text-saffron-700 dark:text-saffron-400';
   } else {
-    badge.className = 'text-[10px] font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400';
+    badge.className = 'text-[11px] font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400';
   }
 }
 
@@ -2290,8 +2544,13 @@ async function createProject() {
     sortOrder: projects.length,
   };
 
-  projects.push(project);
-  await chrome.storage.local.set({ projects });
+  // Added to the latest list under the lock, so a project made in another window isn't lost
+  projects = await IbidUtils.withLibraryLock(async () => {
+    const { projects: latest = [] } = await chrome.storage.local.get('projects');
+    const next = [...(Array.isArray(latest) ? latest : []), { ...project, sortOrder: Array.isArray(latest) ? latest.length : 0 }];
+    await chrome.storage.local.set({ projects: next });
+    return next;
+  });
 
   // Select the new project
   currentProjectId = project.id;
@@ -2306,7 +2565,7 @@ async function createProject() {
   $('#new-project-name').value = '';
   $('#new-project-style').value = '';
   $('#btn-add-project').classList.remove('hidden');
-  $('#btn-new-project').setAttribute('class', 'px-1.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-500 hover:text-saffron-600 hover:border-saffron-300 transition-colors');
+  $('#btn-new-project').setAttribute('class', 'px-1.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-saffron-600 hover:border-saffron-300 transition-colors');
 }
 
 function styleLabel(id) {
@@ -2337,7 +2596,7 @@ async function loadQuickSettings() {
   const settings = await chrome.storage.local.get(['defaultStyle', 'defaultLocale', 'theme']);
   if (settings.defaultStyle) {
     globalStyle = settings.defaultStyle;
-    $('#qs-style').value = globalStyle;
+    CitationFormatter.selectStyle($('#qs-style'), globalStyle);
     // Don't override currentStyle here — resolveStyle() handles it
   }
   if (settings.defaultLocale) {
@@ -2347,25 +2606,13 @@ async function loadQuickSettings() {
   applyTheme(theme);
   for (const btn of $$('.qs-theme')) {
     if (btn.dataset.theme === theme) {
-      btn.className = 'qs-theme flex-1 text-[10px] py-1 bg-saffron-500 text-white';
+      btn.className = 'qs-theme flex-1 text-[11px] py-1 bg-saffron-500 text-zinc-900';
     } else {
-      btn.className = 'qs-theme flex-1 text-[10px] py-1 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-600 transition-colors';
+      btn.className = 'qs-theme flex-1 text-[11px] py-1 bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-600 transition-colors';
     }
   }
 }
 
 function applyTheme(theme) {
-  const html = document.documentElement;
-  if (theme === 'dark') {
-    html.classList.add('dark');
-  } else if (theme === 'light') {
-    html.classList.remove('dark');
-  } else {
-    // system — follow prefers-color-scheme
-    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      html.classList.add('dark');
-    } else {
-      html.classList.remove('dark');
-    }
-  }
+  window.IbidTheme?.apply(theme); // shared/theme.js: follows the system setting while open
 }

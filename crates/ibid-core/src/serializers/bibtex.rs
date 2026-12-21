@@ -1,4 +1,4 @@
-use crate::types::{CslItem, ItemType, Name, StringOrNumber};
+use crate::types::{CslItem, ItemType, Name};
 
 /// Options for BibTeX serialization
 #[derive(Debug, Clone)]
@@ -18,11 +18,12 @@ impl Default for BibtexOptions {
 
 /// Serialize a single CSL item to BibTeX
 pub fn serialize_item(item: &CslItem, opts: &BibtexOptions) -> String {
+    let key = cite_key(item.citation_key.as_deref().unwrap_or(&item.id));
+    serialize_item_with_key(item, opts, &key)
+}
+
+fn serialize_item_with_key(item: &CslItem, opts: &BibtexOptions, cite_key: &str) -> String {
     let entry_type = map_csl_to_bibtex_type(&item.item_type);
-    let cite_key = item
-        .citation_key
-        .as_deref()
-        .unwrap_or(&item.id);
 
     let mut fields: Vec<(String, String)> = Vec::new();
 
@@ -42,17 +43,17 @@ pub fn serialize_item(item: &CslItem, opts: &BibtexOptions) -> String {
 
     // Title
     if let Some(ref title) = item.title {
-        fields.push(("title".into(), format!("{{{}}}", title)));
+        fields.push(("title".into(), braced(&bib_escape(title))));
     }
 
     // Journal / booktitle
     if let Some(ref ct) = item.container_title {
         match item.item_type {
             ItemType::Chapter | ItemType::PaperConference => {
-                fields.push(("booktitle".into(), format!("{{{}}}", ct)));
+                fields.push(("booktitle".into(), braced(&bib_escape(ct))));
             }
             _ => {
-                fields.push(("journal".into(), format!("{{{}}}", ct)));
+                fields.push(("journal".into(), braced(&bib_escape(ct))));
             }
         }
     }
@@ -73,82 +74,82 @@ pub fn serialize_item(item: &CslItem, opts: &BibtexOptions) -> String {
 
     // Volume
     if let Some(ref v) = item.volume {
-        fields.push(("volume".into(), format!("{{{}}}", v)));
+        fields.push(("volume".into(), braced(&bib_escape(&v.to_string()))));
     }
 
     // Number / issue
     if let Some(ref n) = item.issue {
-        fields.push(("number".into(), format!("{{{}}}", n)));
+        fields.push(("number".into(), braced(&bib_escape(&n.to_string()))));
     }
 
     // Pages
     if let Some(ref p) = item.page {
         let pages = p.replace('\u{2013}', "--").replace('\u{2014}', "---");
-        fields.push(("pages".into(), format!("{{{}}}", pages)));
+        fields.push(("pages".into(), braced(&bib_escape(&pages))));
     }
 
     // Publisher
     if let Some(ref pub_) = item.publisher {
-        fields.push(("publisher".into(), format!("{{{}}}", pub_)));
+        fields.push(("publisher".into(), braced(&bib_escape(pub_))));
     }
 
     // Address / place
     if let Some(ref place) = item.publisher_place {
-        fields.push(("address".into(), format!("{{{}}}", place)));
+        fields.push(("address".into(), braced(&bib_escape(place))));
     }
 
     // Edition
     if let Some(ref ed) = item.edition {
-        fields.push(("edition".into(), format!("{{{}}}", ed)));
+        fields.push(("edition".into(), braced(&bib_escape(&ed.to_string()))));
     }
 
     // DOI
     if let Some(ref doi) = item.doi {
-        fields.push(("doi".into(), format!("{{{}}}", doi)));
+        fields.push(("doi".into(), braced(&bib_verbatim(doi))));
     }
 
     // ISBN
     if let Some(ref isbn) = item.isbn {
-        fields.push(("isbn".into(), format!("{{{}}}", isbn)));
+        fields.push(("isbn".into(), braced(&bib_verbatim(isbn))));
     }
 
     // ISSN
     if let Some(ref issn) = item.issn {
-        fields.push(("issn".into(), format!("{{{}}}", issn)));
+        fields.push(("issn".into(), braced(&bib_verbatim(issn))));
     }
 
     // URL
     if let Some(ref url) = item.url {
-        fields.push(("url".into(), format!("{{{}}}", url)));
+        fields.push(("url".into(), braced(&bib_verbatim(url))));
     }
 
     // Abstract
     if opts.include_abstract {
         if let Some(ref abs) = item.abstract_ {
-            fields.push(("abstract".into(), format!("{{{}}}", abs)));
+            fields.push(("abstract".into(), braced(&bib_escape(abs))));
         }
     }
 
     // Keywords
     if opts.include_keywords {
         if let Some(ref kw) = item.keyword {
-            fields.push(("keywords".into(), format!("{{{}}}", kw)));
+            fields.push(("keywords".into(), braced(&bib_escape(kw))));
         }
     }
 
     // Note
     if let Some(ref note) = item.note {
-        fields.push(("note".into(), format!("{{{}}}", note)));
+        fields.push(("note".into(), braced(&bib_escape(note))));
     }
 
     // Series
     if let Some(ref series) = item.collection_title {
-        fields.push(("series".into(), format!("{{{}}}", series)));
+        fields.push(("series".into(), braced(&bib_escape(series))));
     }
 
     // Language
     if let Some(ref lang) = item.language {
-        fields.push(("language".into(), format!("{{{}}}", lang)));
+        fields.push(("language".into(), braced(&bib_escape(lang))));
     }
 
     // Build output
@@ -165,12 +166,107 @@ pub fn serialize_item(item: &CslItem, opts: &BibtexOptions) -> String {
 }
 
 /// Serialize multiple items to BibTeX
+/// Citation keys are made unique (smith2020, smith2020a, smith2020b...): LaTeX can only cite
+/// one entry per key, and a library can hold two entries with the same ID.
 pub fn serialize_items(items: &[CslItem], opts: &BibtexOptions) -> String {
+    let mut used = std::collections::HashSet::new();
     items
         .iter()
-        .map(|item| serialize_item(item, opts))
+        .map(|item| {
+            let base = cite_key(item.citation_key.as_deref().unwrap_or(&item.id));
+            let mut key = base.clone();
+            let mut n = 0;
+            while !used.insert(key.to_lowercase()) {
+                key = format!("{}{}", base, suffix_letters(n));
+                n += 1;
+            }
+            serialize_item_with_key(item, opts, &key)
+        })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+fn suffix_letters(mut n: usize) -> String {
+    let mut s = String::new();
+    loop {
+        s.insert(0, (b'a' + (n % 26) as u8) as char);
+        if n < 26 { break; }
+        n = n / 26 - 1;
+    }
+    s
+}
+
+/// A citation key BibTeX accepts: no spaces, commas, braces, quotes, # % ~ = \ or parentheses.
+fn cite_key(id: &str) -> String {
+    let key: String = id
+        .trim()
+        .chars()
+        .map(|c| if c.is_whitespace() || ",{}()\"'#%~=\\".contains(c) { '_' } else { c })
+        .collect();
+    if key.trim_matches('_').is_empty() { "item".to_string() } else { key }
+}
+
+fn braced(s: &str) -> String {
+    format!("{{{}}}", s)
+}
+
+/// BibTeX counts every brace, escaped or not, so a field is safe only if they all pair up.
+fn braces_balanced(s: &str) -> bool {
+    let mut depth = 0i32;
+    for c in s.chars() {
+        if c == '{' { depth += 1; }
+        if c == '}' { depth -= 1; if depth < 0 { return false; } }
+    }
+    depth == 0
+}
+
+/// Escape text for a BibTeX field so the file always parses and compiles, while leaving
+/// LaTeX that was meant (imported {DNA} capitals, $\\alpha$ maths, \\textit{..}) alone:
+/// & % # are escaped unless already escaped; _ outside maths; $ only when unpaired. Braces are
+/// kept when they pair up; when they don't, each becomes \\textbraceleft{} or
+/// \\textbraceright{}, since an unbalanced brace (even an escaped one) breaks the whole file.
+pub fn bib_escape(s: &str) -> String {
+    let unescaped_dollars = {
+        let mut n = 0;
+        let mut prev = ' ';
+        for c in s.chars() { if c == '$' && prev != '\\' { n += 1; } prev = c; }
+        n
+    };
+    let maths_ok = unescaped_dollars % 2 == 0;
+    let braces_ok = braces_balanced(s);
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut prev = ' ';
+    let mut in_math = false;
+    for c in s.chars() {
+        let escaped = prev == '\\';
+        match c {
+            '$' if !escaped => {
+                if maths_ok { in_math = !in_math; out.push('$'); } else { out.push_str("\\$"); }
+            }
+            '&' | '%' | '#' if !escaped => { out.push('\\'); out.push(c); }
+            '_' if !escaped && !in_math => out.push_str("\\_"),
+            '{' if !braces_ok => out.push_str("\\textbraceleft{}"),
+            '}' if !braces_ok => out.push_str("\\textbraceright{}"),
+            '\r' | '\n' => out.push(' '),
+            c if c.is_control() => {}
+            _ => out.push(c),
+        }
+        prev = c;
+    }
+    // A lone backslash at the end would swallow whatever LaTeX writes after the field
+    let trailing = out.chars().rev().take_while(|&c| c == '\\').count();
+    if trailing % 2 == 1 {
+        out.pop();
+        out.push_str("\\textbackslash{}");
+    }
+    out
+}
+
+/// URLs and identifiers are written as they are (biblatex reads url and doi verbatim); only
+/// braces, which would end the field early, are percent-encoded.
+fn bib_verbatim(s: &str) -> String {
+    let s: String = s.chars().filter(|c| !c.is_control()).collect();
+    if braces_balanced(&s) { s } else { s.replace('{', "%7B").replace('}', "%7D") }
 }
 
 fn map_csl_to_bibtex_type(item_type: &ItemType) -> &'static str {
@@ -198,7 +294,7 @@ fn format_bibtex_names(names: &[Name]) -> String {
         .iter()
         .map(|n| {
             if let Some(ref lit) = n.literal {
-                return format!("{{{}}}", lit);
+                return braced(&bib_escape(lit));
             }
             let family = n.family.as_deref().unwrap_or("");
             let given = n.given.as_deref().unwrap_or("");
@@ -211,6 +307,7 @@ fn format_bibtex_names(names: &[Name]) -> String {
                 format!("{} {}", particle, family)
             };
 
+            let (family_full, given, suffix) = (bib_escape(&family_full), bib_escape(given), bib_escape(suffix));
             if suffix.is_empty() {
                 if given.is_empty() {
                     family_full
@@ -247,6 +344,7 @@ fn month_to_bibtex(month: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::StringOrNumber;
     use crate::types::DateVariable;
 
     #[test]
