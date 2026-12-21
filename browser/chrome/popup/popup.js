@@ -78,6 +78,69 @@ function hideProgress() {
 // State
 let currentMetadata = null;
 let _enhancedExtras = {}; // details from a lookup that have no field in the form
+// Hidden details (ISBN, PMID...) belong to the work they came with. The page's belong to the
+// identifier the form first showed; a lookup's to the identifier it found them for. When the
+// identifier field holds something else, the user named another work, and that set is left out.
+let pageIdentifier = '';
+let lookupIdentifier = '';
+
+/** Fill the identifier field with the page's own identifier. */
+function showPageIdentifier(value) {
+  $('#field-doi').value = value || '';
+  pageIdentifier = $('#field-doi').value;
+}
+
+function sameIdentifier(a, b) {
+  const x = IbidUtils.classifyIdentifier(a || '');
+  const y = IbidUtils.classifyIdentifier(b || '');
+  if (x.kind !== y.kind) return false;
+  const plain = (id) => {
+    const v = String(id.value ?? '').trim();
+    if (id.kind === 'isbn') return v.replace(/[-\s]/g, '').toUpperCase(); // 978-0-... is 9780...
+    if (id.kind === 'doi' || id.kind === 'pmid' || id.kind === 'arxiv') return v.toLowerCase(); // DOIs ignore case
+    return v; // an address is compared as written
+  };
+  return plain(x) === plain(y);
+}
+
+const WORK_IDENTIFIERS = ['ISBN', 'ISSN', 'PMID', 'PMCID'];
+const showsStill = (identifier) => sameIdentifier($('#field-doi').value, identifier);
+
+/** The page's details, without its identifiers once the user has named another work. */
+function pageDetails() {
+  const details = { ...currentMetadata };
+  if (!showsStill(pageIdentifier)) for (const key of [...WORK_IDENTIFIERS, 'DOI']) delete details[key];
+  return details;
+}
+
+/** Details from lookups, without their identifiers once the field names another work. */
+function lookupDetails() {
+  const details = { ..._enhancedExtras };
+  if (!showsStill(lookupIdentifier)) for (const key of WORK_IDENTIFIERS) delete details[key];
+  return details;
+}
+
+/**
+ * Before a lookup's result is applied: keep its details as belonging to `lookedUp`, the
+ * identifier it was for. Returns what to call once the field has been updated from it.
+ */
+function takeLookup(resolved, lookedUp) {
+  // Decided before the field changes: was the lookup for the page's own work, or the last one's?
+  const forPage = sameIdentifier(lookedUp, pageIdentifier);
+  const forLast = sameIdentifier(lookedUp, lookupIdentifier);
+  const before = $('#field-doi').value;
+  _enhancedExtras = forLast ? { ..._enhancedExtras, ...IbidUtils.pickExtras(resolved) } : IbidUtils.pickExtras(resolved);
+  lookupIdentifier = lookedUp;
+  return () => {
+    const now = $('#field-doi').value;
+    // The field still names the looked-up work (or now shows the DOI found for it)
+    const same = sameIdentifier(before, lookedUp) || (resolved?.DOI && sameIdentifier(now, resolved.DOI));
+    if (!same) return;
+    lookupIdentifier = now;
+    if (forPage) pageIdentifier = now; // the page's work, now shown by its DOI
+  };
+}
+
 let currentStyle = 'apa7';
 let globalStyle = 'apa7';
 let projects = [];
@@ -629,6 +692,9 @@ function setNoDate(active) {
 
 function populateFields(meta) {
   ++_lookupSeq;
+  // New page details: nothing from an earlier lookup belongs to them
+  _enhancedExtras = {};
+  lookupIdentifier = '';
   if (noDateActive) setNoDate(false);
   $('#field-title').value = meta.title || '';
   $('#field-authors').value = formatAuthorsForInput(meta.author || []);
@@ -647,13 +713,13 @@ function populateFields(meta) {
   // DOI field: prefer DOI, then ISBN, then short URL
   const doiVal = meta.DOI || '';
   if (doiVal) {
-    $('#field-doi').value = doiVal;
+    showPageIdentifier(doiVal);
   } else if (meta.ISBN) {
-    $('#field-doi').value = meta.ISBN;
+    showPageIdentifier(meta.ISBN);
   } else if (meta.URL && meta.URL.length <= 2048 && /^https?:\/\//i.test(meta.URL)) {
-    $('#field-doi').value = meta.URL;
+    showPageIdentifier(meta.URL);
   } else {
-    $('#field-doi').value = '';
+    showPageIdentifier('');
   }
   $('#source-type').value = IbidUtils.normalizeType(meta.type) || 'webpage';
   const tags = (meta._tags || []).join(', ');
@@ -698,8 +764,9 @@ function formatDateForInput(date) {
 
 function buildCslItem() {
   const item = {
-    // Details the form has no field for, so the preview and the saved entry include them
-    ...IbidUtils.pickExtras({ ...currentMetadata, ..._enhancedExtras }),
+    // Details the form has no field for, so the preview and the saved entry include them.
+    // Not the hidden identifiers of a work the user replaced in the identifier field.
+    ...IbidUtils.pickExtras({ ...pageDetails(), ...lookupDetails() }),
     id: 'current',
     type: $('#source-type').value,
     title: $('#field-title').value,
@@ -860,7 +927,7 @@ async function enhanceMetadata() {
 
     const resolved = res.resolved;
     let filledCount = 0;
-    _enhancedExtras = { ..._enhancedExtras, ...IbidUtils.pickExtras(resolved) };
+    const lookupApplied = takeLookup(resolved, identifier);
 
     // Merge: only fill empty fields, track what was filled
     const filled = [];
@@ -913,6 +980,7 @@ async function enhanceMetadata() {
     if (resolved.DOI) {
       $('#field-doi').value = resolved.DOI;
     }
+    lookupApplied();
 
     if (resolved.type) {
       const typeSelect = $('#source-type');
@@ -1057,7 +1125,7 @@ async function tryAutoEnhance() {
   // the user has typed only fills fields that are still empty, so it never undoes their edits.
   const apply = (resolved, source, opts = {}) => {
     if (seq !== _lookupSeq) return;
-    applyResolved(resolved, source, { ...opts, fillEmptyOnly: opts.fillEmptyOnly || _userEdits !== editsAtStart });
+    applyResolved(resolved, source, { ...opts, lookedUp: doiField, fillEmptyOnly: opts.fillEmptyOnly || _userEdits !== editsAtStart });
   };
   const doiField = $('#field-doi').value.trim();
   // Check if DOI field has an actual identifier (not just a URL)
@@ -1126,7 +1194,7 @@ async function tryAutoEnhance() {
   await tryTitleSearch();
 }
 
-function applyResolved(resolved, source, { fillEmptyOnly = false } = {}) {
+function applyResolved(resolved, source, { fillEmptyOnly = false, lookedUp = $('#field-doi').value.trim() } = {}) {
   const filled = [];
   const current = (sel) => $(sel).value.trim();
   const set = (sel, val, label) => {
@@ -1135,7 +1203,7 @@ function applyResolved(resolved, source, { fillEmptyOnly = false } = {}) {
     if (current(sel) !== val) { $(sel).value = val; filled.push(label); }
   };
 
-  _enhancedExtras = { ..._enhancedExtras, ...IbidUtils.pickExtras(resolved) };
+  const lookupApplied = takeLookup(resolved, lookedUp);
 
   if (resolved.title) {
     const cur = current('#field-title');
@@ -1182,6 +1250,7 @@ function applyResolved(resolved, source, { fillEmptyOnly = false } = {}) {
       $('#field-doi').value = resolved.DOI;
     }
   }
+  lookupApplied();
   if (resolved.type && (!fillEmptyOnly || $('#source-type').value === 'webpage')) {
     const opt = $('#source-type').querySelector(`option[value="${CSS.escape(String(IbidUtils.normalizeType(resolved.type)))}"]`);
     if (opt) $('#source-type').value = opt.value;
@@ -1383,7 +1452,7 @@ async function addToProject({ update = false } = {}) {
       }
       flashButton('#btn-add-project', 'Added!', true);
       showEnhanceResult('info', 'Added your saved citation to this project. Its details were not changed; use Update to change them.');
-      checkIfInLibrary(currentMetadata);
+      checkIfInLibrary(item);
       return;
     }
     const again = await ibidConfirm(
@@ -1426,7 +1495,8 @@ async function saveNewEntry(item, citations, { checkDuplicates = false } = {}) {
   }
 
   flashButton('#btn-add-project', 'Added!', true);
-  checkIfInLibrary(currentMetadata);
+  // The saved work, which may not be the page the popup opened on
+  checkIfInLibrary(item);
 }
 
 function onStyleChange() {
@@ -2117,7 +2187,7 @@ async function extractPdfViaServiceWorker(url) {
         || header.match(/\b(10\.\d{4,}\/[^\s<>"{}|\\^~\[\]`]+)/);
       if (textDoi) {
         currentMetadata.DOI = textDoi[1].replace(/[.,;:)\]}>]+$/, '');
-        $('#field-doi').value = currentMetadata.DOI;
+        showPageIdentifier(currentMetadata.DOI);
       }
       const lines = header.split('\n').map(l => l.trim()).filter(l => l.length > 10 && l.length < 200);
       if (lines.length > 0 && (!currentMetadata.title || currentMetadata.title.length < 30)) {
@@ -2174,7 +2244,7 @@ async function rescanPage() {
         const am = pageUrl.match(/arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})/);
         if (am) doi = '10.48550/arXiv.' + am[1];
       }
-      if (doi) { currentMetadata.DOI = doi; $('#field-doi').value = doi; }
+      if (doi) { currentMetadata.DOI = doi; showPageIdentifier(doi); }
 
       const pdfButtons = [];
       if (doi) {
@@ -2299,7 +2369,10 @@ async function checkIfInLibrary(meta) {
       // Show which project it's in
       const projectLabel = $('#in-library-project');
       if (projectLabel) {
-        const projId = match._projectIds?.[0] || match._project || 'default';
+        // The project chosen in the popup, if the entry is in it; otherwise its first project
+        const inProjects = Array.isArray(match._projectIds) && match._projectIds.length ? match._projectIds : [match._project || 'default'];
+        const chosen = $('#project-selector')?.value;
+        const projId = inProjects.includes(chosen) ? chosen : inProjects[0];
         const { projects = [] } = await chrome.storage.local.get(['projects']);
         const proj = projects.find(p => p.id === projId);
         projectLabel.textContent = proj ? `In "${proj.name}"` : 'In library';
@@ -2328,8 +2401,8 @@ async function cacheCurrentFields() {
 
     const cacheKey = `ibid_cache_${tab.id}`;
     const metadata = {
-      ...currentMetadata,
-      ..._enhancedExtras,
+      ...pageDetails(),
+      ...lookupDetails(),
       // Capture current field values (may have been edited or enhanced)
       title: $('#field-title').value || currentMetadata?.title,
       author: parseAuthorsInput($('#field-authors').value),

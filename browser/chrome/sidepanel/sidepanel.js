@@ -1156,18 +1156,36 @@ async function previewFiles(fileList) {
   // after a newer selection, an edit or Cancel changes nothing
   clearImportPreview();
   const request = ++importRequest;
-  showImportStatus('info', 'Reading...');
+  const current = () => request === importRequest;
+  // Nothing can be imported until every file of the selection has been read and parsed
+  const importBtn = $('#btn-import-selected');
+  if (importBtn) importBtn.disabled = true;
+  const failed = [];
   for (let i = 0; i < files.length; i++) {
+    showImportStatus('info', files.length > 1 ? `Reading file ${i + 1} of ${files.length}...` : 'Reading...');
     let text;
     try {
       text = await files[i].text();
     } catch (err) {
-      if (request === importRequest) showImportStatus('error', `Could not read ${files[i].name}: ${err.message || err}`);
-      return;
+      if (!current()) return;
+      failed.push(`${files[i].name} could not be read (${err.message || err})`);
+      continue;
     }
-    if (request !== importRequest) return;
+    if (!current()) return;
+    const problems = [];
     // A file's preview isn't tied to the paste box: editing the box doesn't clear it
-    if (!(await parseAndPreview(text, detectFormatFromFilename(files[i].name), { append: i > 0, fromText: false, request }))) return;
+    const done = await parseAndPreview(text, detectFormatFromFilename(files[i].name),
+      { append: i > 0, fromText: false, request, hold: true, problems });
+    if (!done) return;
+    if (problems.length) failed.push(`${files[i].name}: ${problems[0]}`);
+  }
+  if (!current()) return;
+  if (importBtn) importBtn.disabled = false;
+  if (failed.length) {
+    const rest = parsedEntries.length
+      ? ` The preview has the entries of the other file${files.length - failed.length === 1 ? '' : 's'}.`
+      : '';
+    showImportStatus('error', `${failed.join('. ')}.${rest}`);
   }
 }
 
@@ -1241,7 +1259,9 @@ function detectFormatFromFilename(name) {
  * Parse text and show what it holds. Returns this parse's request number when it is still
  * the latest one, or 0 when something replaced it meanwhile (then it changed nothing).
  */
-async function parseAndPreview(text, format, { append = false, fromText = !append, request: batch = 0 } = {}) {
+// hold: part of a file selection, which enables Import itself once every file is in.
+// problems: collects what went wrong, for the selection to report together.
+async function parseAndPreview(text, format, { append = false, fromText = !append, request: batch = 0, hold = false, problems = null } = {}) {
   // Files chosen together share the number their selection took (see previewFiles)
   if (batch && batch !== importRequest) return 0;
   const earlier = append ? parsedEntries : [];
@@ -1257,6 +1277,7 @@ async function parseAndPreview(text, format, { append = false, fromText = !appen
     const res = await chrome.runtime.sendMessage({ action: 'parseImport', text, format });
     if (!current()) return 0;
     if (res?.error) {
+      problems?.push(res.error);
       showImportStatus('error', res.error);
       if (earlier.length) renderPreviewList(parsedEntries); // keep what the earlier files gave
       return request;
@@ -1265,6 +1286,7 @@ async function parseAndPreview(text, format, { append = false, fromText = !appen
     // Results stay in this parse until it is known to be the latest
     let entries = res.entries || [];
     const errCount = (res.errors || []).length;
+    if (entries.length === 0) problems?.push(`no entries found${errCount ? ` (${errCount} error(s))` : ''}`);
     if (entries.length === 0 && earlier.length) {
       showImportStatus('error', `No entries found in one of the files.${errCount ? ` ${errCount} error(s).` : ''}`);
       renderPreviewList(parsedEntries);
@@ -1308,17 +1330,23 @@ async function parseAndPreview(text, format, { append = false, fromText = !appen
     return request;
   } catch (err) {
     if (!current()) return 0;
+    problems?.push(`parse failed (${err.message})`);
     showImportStatus('error', `Parse failed: ${err.message}`);
     return request;
   } finally {
     if (current()) {
       parsingText = false;
-      if (importBtn) importBtn.disabled = false;
+      if (importBtn && !hold) importBtn.disabled = false;
     }
   }
 }
 
 function renderPreviewList(entries) {
+  // Rows already on screen keep the user's choice: a later file of the same selection only
+  // adds rows at the end (a new preview starts from an empty list, see clearImportPreview)
+  const unchecked = new Set(Array.from($$('.import-checkbox'))
+    .filter((cb) => !cb.checked)
+    .map((cb) => cb.dataset.index));
   $('#import-preview').classList.remove('hidden');
   $('#preview-count').textContent = entries.length;
   $('#preview-list').innerHTML = entries
@@ -1330,7 +1358,7 @@ function renderPreviewList(entries) {
       const doiLink = doi ? `<a href="https://doi.org/${esc(doi)}" target="_blank" class="text-[11px] text-saffron-700 dark:text-saffron-400 hover:text-saffron-700 truncate block" title="${esc(doi)}">doi:${esc(doi)}</a>` : '';
       return `
         <label class="flex items-start gap-2 px-2 py-2 rounded hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer">
-          <input type="checkbox" class="import-checkbox mt-0.5 rounded text-saffron-700 dark:text-saffron-400 focus:ring-saffron-500" data-index="${i}" checked>
+          <input type="checkbox" class="import-checkbox mt-0.5 rounded text-saffron-700 dark:text-saffron-400 focus:ring-saffron-500" data-index="${i}"${unchecked.has(String(i)) ? '' : ' checked'}>
           <div class="min-w-0 flex-1">
             <p class="text-sm font-medium truncate">${esc(item.title || 'Untitled')}</p>
             <p class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate"><span class="uppercase bg-zinc-100 dark:bg-zinc-800 dark:text-zinc-400 px-1 rounded">${esc(typeLabel)}</span> ${esc(authors)}${year ? ` (${esc(year)})` : ''}</p>

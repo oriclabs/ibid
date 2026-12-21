@@ -378,4 +378,258 @@ test.describe('Recheck fixes', () => {
     await expect(page.locator('#preview-list')).toContainText('The same file, chosen again');
     await page.close();
   });
+
+  // --- Third recheck (review2_latest_recheck3.md) --------------------------------------
+
+  /** Opens the popup as if "Cite linked page" had just found this metadata. */
+  async function popupWith(metadata) {
+    const page = await ctx.context.newPage();
+    await page.goto(ctx.optionsUrl);
+    await page.evaluate((m) => chrome.storage.session.set({ ibid_link_cite: m }), metadata);
+    await page.goto(ctx.popupUrl);
+    await expect(page.locator('#field-title')).toHaveValue(metadata.title);
+    return page;
+  }
+  const BOOK_PROJECTS = [{ id: 'p1', name: 'First Project' }, { id: 'p2', name: 'Second Project' }, { id: 'p3', name: 'Third Project' }];
+  const atlas = {
+    id: 'atlas', type: 'book', title: 'Atlas of Coastal Habitats', ISBN: '9780306406157', URL: 'https://example.org/atlas',
+    author: [{ family: 'Shore', given: 'Ann' }], issued: { 'date-parts': [[2019]] }, _projectIds: ['p1'],
+  };
+  const guide = {
+    id: 'guide', type: 'book', title: 'Field Guide to River Birds', ISBN: '9780140328721', URL: 'https://example.org/guide',
+    author: [{ family: 'Reed', given: 'Bo' }], issued: { 'date-parts': [[2020]] }, _projectIds: ['p2'],
+  };
+  const atlasPage = { ...atlas, id: undefined, _projectIds: undefined };
+
+  for (const [label, library] of [['empty library', []], ['Atlas only', [atlas]], ['Atlas then Guide', [atlas, guide]], ['Guide then Atlas', [guide, atlas]]]) {
+    test(`replacing the shown ISBN with another book's address never touches the first book (${label})`, async () => {
+      await ctx.context.route(/openalex\.org|crossref\.org|openlibrary\.org|googleapis\.com|ncbi\.nlm\.nih\.gov|wikipedia\.org/,
+        (route) => route.fulfill({ status: 404, body: '{}' }));
+      await seed({ citations: library, projects: BOOK_PROJECTS });
+      const page = await popupWith(atlasPage);
+      await expect(page.locator('#field-doi')).toHaveValue(atlas.ISBN);
+      await page.locator('#field-doi').fill(guide.URL);
+      await page.locator('#field-title').fill(guide.title);
+      await page.selectOption('#project-selector', 'p3');
+      await page.locator('#btn-add-project').click();
+      const guideSaved = library.some((c) => c.id === 'guide');
+      // Add has finished once the Guide is filed in the third project
+      await expect.poll(async () => (await stored(page, 'citations')).some((c) => c.title === guide.title && c._projectIds?.includes('p3'))).toBe(true);
+      expect((await stored(page, 'citations')).length).toBe(guideSaved ? library.length : library.length + 1);
+      const after = await stored(page, 'citations');
+      // The Atlas is exactly as it was
+      if (library.some((c) => c.id === 'atlas')) expect(after.find((c) => c.id === 'atlas')).toEqual(atlas);
+      // One Guide, never with the Atlas ISBN
+      const guides = after.filter((c) => c.title === guide.title);
+      expect(guides).toHaveLength(1);
+      expect(guides[0].ISBN).not.toBe(atlas.ISBN);
+      if (guideSaved) {
+        expect(guides[0].id).toBe('guide'); // the saved Guide was filed, not copied
+        expect(guides[0]._projectIds).toEqual(['p2', 'p3']);
+        expect(guides[0].ISBN).toBe(guide.ISBN);
+      } else {
+        expect(guides[0].URL).toBe(guide.URL);
+        expect(guides[0].ISBN).toBeUndefined();
+        expect(guides[0]._projectIds).toEqual(['p3']);
+      }
+      // The badge and Update now describe the Guide, in the project it was just added to
+      await expect(page.locator('#in-library-project')).toHaveText('In "Third Project"');
+      await page.locator('#btn-update-existing').click();
+      const dialog = page.getByRole('alertdialog');
+      if (await dialog.isVisible().catch(() => false) || await dialog.waitFor({ timeout: 1500 }).then(() => true, () => false)) {
+        await expect(dialog).toContainText(`"${guide.title}"`);
+        await expect(dialog).not.toContainText(atlas.title);
+        await page.locator('#ibid-dlg-cancel').click();
+      } else {
+        await expect(page.locator('#enhance-result')).toContainText('already matches');
+      }
+      if (library.some((c) => c.id === 'atlas')) expect((await stored(page, 'citations')).find((c) => c.id === 'atlas')).toEqual(atlas);
+      await ctx.context.unroute(/openalex\.org|crossref\.org|openlibrary\.org|googleapis\.com|ncbi\.nlm\.nih\.gov|wikipedia\.org/);
+      await page.close();
+    });
+  }
+
+  test('an untouched identifier keeps the page\'s other details', async () => {
+    await seed({ citations: [], projects: BOOK_PROJECTS });
+    const page = await popupWith({ ...atlasPage, DOI: '10.1000/atlas' }); // shows the DOI; the ISBN is hidden
+    await expect(page.locator('#field-doi')).toHaveValue('10.1000/atlas');
+    await page.locator('#btn-add-project').click();
+    await expect.poll(async () => ((await stored(page, 'citations')) || []).length).toBe(1);
+    expect((await stored(page, 'citations'))[0].ISBN).toBe(atlas.ISBN);
+    await page.close();
+  });
+
+  async function importPanelWithSlowFile(slowName, { fail = false } = {}) {
+    await seed({ citations: [] });
+    const page = await ctx.context.newPage();
+    await page.goto(ctx.sidepanelUrl);
+    await page.locator('#tabbtn-import').click();
+    await page.evaluate(({ slowName, fail }) => {
+      const text = File.prototype.text;
+      File.prototype.text = function () {
+        if (this.name !== slowName) return text.call(this);
+        return new Promise((resolve, reject) => setTimeout(() => (fail ? reject(new Error('read error')) : resolve(text.call(this))), 1500));
+      };
+    }, { slowName, fail });
+    return page;
+  }
+  const jsonFile = (name, title) => ({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([{ id: name, type: 'book', title }])) });
+
+  test('Import stays off until every file of a selection is read', async () => {
+    const page = await importPanelWithSlowFile('G.json');
+    await page.locator('#file-input').setInputFiles([jsonFile('F.json', 'Book from file F'), jsonFile('G.json', 'Book from file G')]);
+    await expect(page.locator('#import-status')).toContainText('Reading file 2 of 2');
+    await expect(page.locator('#btn-import-selected')).toBeDisabled();
+    await expect(page.locator('#preview-count')).toHaveText('2');
+    await expect(page.locator('#btn-import-selected')).toBeEnabled();
+    await page.locator('#btn-import-selected').click();
+    await expect.poll(async () => ((await stored(page, 'citations')) || []).map((c) => c.title).sort()).toEqual(['Book from file F', 'Book from file G']);
+    await page.close();
+  });
+
+  test('a file that fails to read is named, and the others can still be imported', async () => {
+    const page = await importPanelWithSlowFile('G.json', { fail: true });
+    await page.locator('#file-input').setInputFiles([jsonFile('F.json', 'Book from file F'), jsonFile('G.json', 'Book from file G')]);
+    await expect(page.locator('#import-status')).toContainText('G.json could not be read');
+    await expect(page.locator('#preview-count')).toHaveText('1');
+    await expect(page.locator('#btn-import-selected')).toBeEnabled();
+    await page.locator('#btn-import-selected').click();
+    await expect.poll(async () => ((await stored(page, 'citations')) || []).map((c) => c.title)).toEqual(['Book from file F']);
+    await page.close();
+  });
+
+  test('Cancel or a new selection during a slow second file leaves nothing of the old one', async () => {
+    let page = await importPanelWithSlowFile('G.json');
+    await page.locator('#file-input').setInputFiles([jsonFile('F.json', 'Book from file F'), jsonFile('G.json', 'Book from file G')]);
+    await expect(page.locator('#import-status')).toContainText('Reading file 2 of 2');
+    await page.locator('#btn-import-cancel').click();
+    await page.waitForTimeout(2000);
+    await expect(page.locator('#import-preview')).toBeHidden();
+    expect((await stored(page, 'citations')) || []).toEqual([]);
+    await page.close();
+
+    page = await importPanelWithSlowFile('G.json');
+    await page.locator('#file-input').setInputFiles([jsonFile('F.json', 'Book from file F'), jsonFile('G.json', 'Book from file G')]);
+    await expect(page.locator('#import-status')).toContainText('Reading file 2 of 2');
+    await page.locator('#file-input').setInputFiles(jsonFile('H.json', 'Book from file H'));
+    await expect(page.locator('#preview-list')).toContainText('Book from file H');
+    await page.waitForTimeout(2000); // G's read finishes now
+    await expect(page.locator('#preview-count')).toHaveText('1');
+    await expect(page.locator('#btn-import-selected')).toBeEnabled();
+    await page.locator('#btn-import-selected').click();
+    await expect.poll(async () => ((await stored(page, 'citations')) || []).map((c) => c.title)).toEqual(['Book from file H']);
+    await page.close();
+  });
+
+  // --- Fourth recheck (review2_latest_recheck4.md) -------------------------------------
+
+  const LOOKUPS = /openalex\.org|crossref\.org|openlibrary\.org|googleapis\.com|ncbi\.nlm\.nih\.gov|wikipedia\.org|doi\.org/;
+  /** Lookups answer from fixtures: the Guide's DOI record, with or without an ISBN. */
+  async function guideLookups(withIsbn) {
+    await ctx.context.unroute(LOOKUPS).catch(() => {});
+    await ctx.context.route(LOOKUPS, (route) => {
+      const url = route.request().url();
+      if (!withIsbn && /api\.openalex\.org\/works\/doi:10\.1000%2Fguide/i.test(url)) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+          type: 'book', title: guide.title, doi: 'https://doi.org/10.1000/guide', publication_year: 2020,
+          authorships: [{ author: { display_name: 'Bo Reed' } }],
+        }) });
+      }
+      if (withIsbn && /api\.crossref\.org\/works\/10\.1000%2Fguide/i.test(url)) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', message: {
+          type: 'book', title: [guide.title], DOI: '10.1000/guide', ISBN: [guide.ISBN],
+          author: [{ family: 'Reed', given: 'Bo' }], issued: { 'date-parts': [[2020]] },
+        } }) });
+      }
+      return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+    });
+  }
+
+  for (const withIsbn of [false, true]) {
+    for (const [label, library] of [['Atlas saved', [atlas]], ['empty library', []]]) {
+      test(`Enhance on another book's DOI never brings back the first book's ISBN (${label}, lookup ${withIsbn ? 'with' : 'without'} ISBN)`, async () => {
+        await guideLookups(withIsbn);
+        await seed({ citations: library, projects: BOOK_PROJECTS, autoLookup: false });
+        const page = await popupWith(atlasPage);
+        await expect(page.locator('#field-doi')).toHaveValue(atlas.ISBN);
+        await page.locator('#field-doi').fill('10.1000/guide');
+        await page.locator('#field-title').fill('');
+        await page.locator('#field-authors').fill('');
+        await page.selectOption('#project-selector', 'p2');
+        await page.locator('#btn-enhance').click();
+        await expect(page.locator('#field-title')).toHaveValue(guide.title);
+        await page.locator('#btn-add-project').click();
+        await expect.poll(async () => (await stored(page, 'citations')).length).toBe(library.length + 1);
+        const after = await stored(page, 'citations');
+        if (library.length) expect(after.find((c) => c.id === 'atlas')).toEqual(atlas);
+        const saved = after.find((c) => c.title === guide.title);
+        expect(saved.DOI).toBe('10.1000/guide');
+        expect(saved.ISBN).toBe(withIsbn ? guide.ISBN : undefined);
+        expect(saved._projectIds).toEqual(['p2']);
+        // Update now means the Guide
+        await expect(page.locator('#in-library-project')).toHaveText('In "Second Project"');
+        await page.locator('#btn-update-existing').click();
+        await expect(page.locator('#enhance-result')).toContainText('already matches');
+        if (library.length) expect((await stored(page, 'citations')).find((c) => c.id === 'atlas')).toEqual(atlas);
+        await ctx.context.unroute(LOOKUPS);
+        await page.close();
+      });
+    }
+  }
+
+  test('Enhance on the page\'s own identifier keeps the page\'s ISBN, also once it shows the DOI', async () => {
+    await guideLookups(false);
+    await seed({ citations: [], projects: BOOK_PROJECTS, autoLookup: false });
+    const page = await popupWith({ ...atlasPage, title: guide.title, ISBN: atlas.ISBN, DOI: '10.1000/guide' });
+    await page.locator('#btn-enhance').click();
+    await expect(page.locator('#enhance-result')).toBeVisible();
+    await page.locator('#btn-add-project').click();
+    await expect.poll(async () => ((await stored(page, 'citations')) || []).length).toBe(1);
+    expect((await stored(page, 'citations'))[0].ISBN).toBe(atlas.ISBN);
+    await ctx.context.unroute(LOOKUPS);
+    await page.close();
+  });
+
+  for (const [typed, keeps] of [['10.1000/fieldguide', false], ['10.1000/FIELD-GUIDE', true], ['https://doi.org/10.1000/field-guide', true]]) {
+    test(`a DOI changed to ${typed} ${keeps ? 'keeps' : 'drops'} the page's hidden ISBN`, async () => {
+      await seed({ citations: [], projects: BOOK_PROJECTS, autoLookup: false });
+      const page = await popupWith({ ...atlasPage, DOI: '10.1000/field-guide' });
+      await expect(page.locator('#field-doi')).toHaveValue('10.1000/field-guide');
+      await page.locator('#field-doi').fill(typed);
+      await page.locator('#btn-add-project').click();
+      await expect.poll(async () => ((await stored(page, 'citations')) || []).length).toBe(1);
+      expect((await stored(page, 'citations'))[0].ISBN).toBe(keeps ? atlas.ISBN : undefined);
+      await page.close();
+    });
+  }
+
+  test('choices made while the last file is read are kept, and Import looks unavailable', async () => {
+    const page = await importPanelWithSlowFile('G.json');
+    await page.locator('#file-input').setInputFiles([jsonFile('F.json', 'Book from file F'), jsonFile('G.json', 'Book from file G')]);
+    await expect(page.locator('#import-status')).toContainText('Reading file 2 of 2');
+    const importBtn = page.locator('#btn-import-selected');
+    await expect(importBtn).toBeDisabled();
+    expect(await importBtn.evaluate((b) => getComputedStyle(b).cursor)).toBe('not-allowed');
+    await page.locator('.import-checkbox').first().uncheck();
+    await expect(page.locator('#preview-count')).toHaveText('2');
+    await expect(page.locator('.import-checkbox').first()).not.toBeChecked();
+    await expect(page.locator('.import-checkbox').nth(1)).toBeChecked();
+    await expect(importBtn).toBeEnabled();
+    await importBtn.click();
+    await expect.poll(async () => ((await stored(page, 'citations')) || []).map((c) => c.title)).toEqual(['Book from file G']);
+    await page.close();
+  });
+
+  test('Select none while the last file fails leaves nothing selected', async () => {
+    const page = await importPanelWithSlowFile('G.json', { fail: true });
+    await page.locator('#file-input').setInputFiles([jsonFile('F.json', 'Book from file F'), jsonFile('G.json', 'Book from file G')]);
+    await expect(page.locator('#import-status')).toContainText('Reading file 2 of 2');
+    await page.locator('#btn-select-none').click();
+    await expect(page.locator('#import-status')).toContainText('G.json could not be read');
+    await expect(page.locator('.import-checkbox').first()).not.toBeChecked();
+    await page.locator('#btn-import-selected').click();
+    await expect(page.locator('#import-status')).toContainText('No entries selected');
+    expect((await stored(page, 'citations')) || []).toEqual([]);
+    await page.close();
+  });
 });
