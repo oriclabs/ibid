@@ -303,4 +303,73 @@ test.describe('Recheck fixes', () => {
     expect(answers.notWeb.error).toMatch(/web addresses/);
     await page.close();
   });
+
+  // --- Second recheck (review2_latest_recheck2.md) -------------------------------------
+
+  const PROC = { ISBN: '9780306406157', 'container-title': 'Proceedings of the Meeting', type: 'paper-conference' };
+  const keynote = { ...PROC, id: 'k', title: 'Opening keynote of the meeting' };
+  const firstPaper = { ...PROC, id: 'p1', title: 'The first contributed paper', DOI: '10.1000/first' };
+  const secondPaper = { ...PROC, id: 'p2', title: 'The second contributed paper', DOI: '10.1000/second' };
+  const procOrders = [[keynote, firstPaper, secondPaper], [keynote, secondPaper, firstPaper], [firstPaper, keynote, secondPaper],
+    [firstPaper, secondPaper, keynote], [secondPaper, keynote, firstPaper], [secondPaper, firstPaper, keynote]];
+  for (const order of procOrders) {
+    test(`import keeps every paper of one proceedings volume (order ${order.map((r) => r.id).join(', ')})`, async () => {
+      await seed({ citations: [] });
+      const page = await ctx.context.newPage();
+      await page.goto(ctx.sidepanelUrl);
+      await page.locator('#tabbtn-import').click();
+      await page.locator('#import-text').fill(JSON.stringify(order));
+      await page.locator('#btn-parse').click();
+      await expect(page.locator('#preview-count')).toHaveText('3');
+      await page.locator('#btn-import-selected').click();
+      await expect.poll(async () => (await stored(page, 'citations') || []).length).toBe(3);
+      // Importing the same file again adds nothing: the DOI'd papers by DOI, the keynote by title
+      await page.locator('#import-text').fill(JSON.stringify(order));
+      await page.locator('#btn-parse').click();
+      await expect(page.locator('#preview-count')).toHaveText('3');
+      await page.locator('#btn-import-selected').click();
+      await expect(page.locator('#import-status')).toContainText('duplicates');
+      expect((await stored(page, 'citations')).length).toBe(3);
+      await page.close();
+    });
+  }
+
+  test('a slow file read never replaces a newer selection', async () => {
+    await seed({ citations: [] });
+    const page = await ctx.context.newPage();
+    await page.goto(ctx.sidepanelUrl);
+    await page.locator('#tabbtn-import').click();
+    // A.json takes 1.5 s to read
+    await page.evaluate(() => {
+      const text = File.prototype.text;
+      File.prototype.text = function () {
+        const read = text.call(this);
+        return this.name === 'A.json' ? new Promise((r) => setTimeout(() => r(read), 1500)) : read;
+      };
+    });
+    const file = (name, title) => ({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([{ id: name, type: 'book', title }])) });
+    await page.locator('#file-input').setInputFiles(file('A.json', 'Book from the slow file'));
+    await page.locator('#file-input').setInputFiles(file('B.json', 'Book from the newer file'));
+    await expect(page.locator('#preview-list')).toContainText('Book from the newer file');
+    await page.waitForTimeout(2500); // A's read finishes now
+    await expect(page.locator('#preview-count')).toHaveText('1');
+    await expect(page.locator('#preview-list')).not.toContainText('slow file');
+    await page.locator('#btn-import-selected').click();
+    await expect.poll(async () => (await stored(page, 'citations') || []).map((c) => c.title)).toEqual(['Book from the newer file']);
+    await page.close();
+  });
+
+  test('files chosen together are previewed together, and a later selection replaces them', async () => {
+    await seed({ citations: [] });
+    const page = await ctx.context.newPage();
+    await page.goto(ctx.sidepanelUrl);
+    await page.locator('#tabbtn-import').click();
+    const file = (name, title) => ({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([{ id: name, type: 'book', title }])) });
+    await page.locator('#file-input').setInputFiles([file('C.json', 'First of two files'), file('D.json', 'Second of two files')]);
+    await expect(page.locator('#preview-count')).toHaveText('2');
+    await page.locator('#file-input').setInputFiles(file('E.json', 'A later single file'));
+    await expect(page.locator('#preview-count')).toHaveText('1');
+    await expect(page.locator('#preview-list')).toContainText('A later single file');
+    await page.close();
+  });
 });

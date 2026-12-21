@@ -671,6 +671,52 @@ describe('Dates', () => {
 
 // Review fixes (December 2026): matching, references, dates and backups
 describe('Different works are never treated as one', () => {
+  // Popup forms as the popup builds them: URL is the address in the form, _sourceUrl the page
+  const pageA = 'https://example.org/a', pageB = 'https://example.org/b';
+  const savedA = { id: 'a', type: 'webpage', title: 'Page A', URL: pageA, _sourceUrl: pageA };
+  const savedB = { id: 'b', type: 'webpage', title: 'Page B', URL: pageB, _sourceUrl: pageB };
+  const formB = { type: 'webpage', title: 'Page B', URL: pageB, _sourceUrl: pageA }; // opened on A, B typed in
+
+  it('a typed address that is not saved never falls back to the page the form was opened on', () => {
+    assertEqual(u.findSavedMatch(formB, [savedA]), -1); // Add saves B as new
+    assertEqual(u.findSavedMatch(formB, [savedA], { loose: true }), -1); // no Update offer for A
+  });
+  it('a saved work with the typed address is found, in either storage order', () => {
+    assertEqual(u.findSavedMatch(formB, [savedA, savedB], { loose: true }), 1);
+    assertEqual(u.findSavedMatch(formB, [savedB, savedA], { loose: true }), 0);
+  });
+  it("a work's own address beats another work that was only saved from that page", () => {
+    const fromB = { id: 'x', type: 'article-journal', title: 'Something cited on B', URL: 'https://example.org/x', _sourceUrl: pageB };
+    const form = { type: 'webpage', title: 'Page B, revised title', URL: pageB, _sourceUrl: pageB };
+    assertEqual(u.findSavedMatch(form, [fromB, savedB], { loose: true }), 1);
+    assertEqual(u.findSavedMatch(form, [savedB, fromB], { loose: true }), 0);
+    // Only the page it was saved from in common: no match unless the title agrees
+    assertEqual(u.findSavedMatch(form, [fromB], { loose: true }), -1);
+    assertEqual(u.findSavedMatch({ ...form, title: fromB.title }, [fromB], { loose: true }), 0);
+  });
+  it('a page opened as is still finds the entry saved for it', () => {
+    assertEqual(u.findSavedMatch({ type: 'webpage', title: 'Page A', URL: pageA, _sourceUrl: pageA }, [savedB, savedA], { loose: true }), 1);
+    assertEqual(u.findSavedMatch({ type: 'webpage', title: 'Page A', _sourceUrl: pageA }, [savedA]), 0);
+  });
+
+  const isbn = '9780306406157';
+  const keynote = { type: 'paper-conference', title: 'Opening keynote of the meeting', ISBN: isbn, 'container-title': 'Proceedings of the Meeting' };
+  const first = { type: 'paper-conference', title: 'The first contributed paper', ISBN: isbn, DOI: '10.1000/first', 'container-title': 'Proceedings of the Meeting' };
+  const second = { ...first, title: 'The second contributed paper', DOI: '10.1000/second' };
+  it('papers in one proceedings volume are not matched by its shared ISBN', () => {
+    for (const strict of [true, false]) {
+      assertEqual(u.findDuplicate(first, [keynote], { strict }), null);
+      assertEqual(u.findDuplicate(keynote, [first, second], { strict }), null);
+    }
+    assertEqual(u.findSavedMatch(first, [keynote]), -1);
+    assertEqual(u.findSavedMatch(keynote, [first, second], { loose: true }), -1);
+    // The same paper again is still a duplicate, by its DOI
+    assertEqual(u.findDuplicate({ ...first }, [keynote, first], { strict: true }), first);
+    // A whole book (or an entry with no type) is still matched by its ISBN
+    assertEqual(u.findSavedMatch({ type: 'book', ISBN: isbn }, [{ type: 'book', title: 'B', ISBN: isbn }]), 0);
+    assertEqual(u.isbnNamesWork({ ISBN: isbn }), true);
+    assertEqual(u.isbnNamesWork(keynote), false);
+  });
   it('an import skips a title match only when neither record has a DOI', () => {
     const title = 'A long shared title about coastal sediment transport';
     const noDoi = { type: 'article-journal', title };

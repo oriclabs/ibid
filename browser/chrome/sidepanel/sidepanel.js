@@ -1151,13 +1151,22 @@ dropZone.addEventListener('drop', async (e) => {
 /** Several files dropped or chosen together are previewed together, as one list. */
 async function previewFiles(fileList) {
   const files = Array.from(fileList || []);
-  let request = 0;
+  if (!files.length) return;
+  // The selection takes its number now, before any file is read: a slow read that finishes
+  // after a newer selection, an edit or Cancel changes nothing
+  clearImportPreview();
+  const request = ++importRequest;
+  showImportStatus('info', 'Reading...');
   for (let i = 0; i < files.length; i++) {
-    const text = await files[i].text();
-    // Another parse, an edit or Cancel since the last file: stop adding to a preview that is gone
-    if (i > 0 && request !== importRequest) return;
-    request = await parseAndPreview(text, detectFormatFromFilename(files[i].name), { append: i > 0 });
-    if (!request) return;
+    let text;
+    try {
+      text = await files[i].text();
+    } catch (err) {
+      if (request === importRequest) showImportStatus('error', `Could not read ${files[i].name}: ${err.message || err}`);
+      return;
+    }
+    if (request !== importRequest) return;
+    if (!(await parseAndPreview(text, detectFormatFromFilename(files[i].name), { append: i > 0, request }))) return;
   }
 }
 
@@ -1228,11 +1237,13 @@ function detectFormatFromFilename(name) {
  * Parse text and show what it holds. Returns this parse's request number when it is still
  * the latest one, or 0 when something replaced it meanwhile (then it changed nothing).
  */
-async function parseAndPreview(text, format, { append = false, fromText = !append } = {}) {
+async function parseAndPreview(text, format, { append = false, fromText = !append, request: batch = 0 } = {}) {
+  // Files chosen together share the number their selection took (see previewFiles)
+  if (batch && batch !== importRequest) return 0;
   const earlier = append ? parsedEntries : [];
   // A new parse replaces the preview: until it finishes there is nothing to import
-  if (!append) clearImportPreview();
-  const request = ++importRequest;
+  if (!append && !batch) clearImportPreview();
+  const request = batch || ++importRequest;
   const current = () => request === importRequest;
   parsingText = fromText;
   showImportStatus('info', 'Parsing...');
@@ -1789,7 +1800,8 @@ function dupeKeys(c) {
   const title = c.title ? normalizeForDupe(c.title) : '';
   return {
     doi: c.DOI ? String(c.DOI).toLowerCase() : '',
-    isbn: typeof c.ISBN === 'string' && c.type !== 'chapter' ? c.ISBN.replace(/[-\s]/g, '') : '', // chapters share their book's ISBN
+    // Only a whole volume is named by its ISBN; chapters and conference papers share theirs
+    isbn: typeof c.ISBN === 'string' && IbidUtils.isbnNamesWork(c) ? c.ISBN.replace(/[-\s]/g, '') : '',
     // Stricter than at save time for Latin titles (a short one such as "Introduction" is
     // common to many works); a non-Latin title of 4+ characters counts, as elsewhere
     title: title.length > 15 || (IbidUtils.titleIsDistinctive(title) && /[^\x00-\x7f]/.test(title)) ? title : '',

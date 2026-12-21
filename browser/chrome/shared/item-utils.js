@@ -300,6 +300,15 @@
     return typeof raw === 'string' ? raw.replace(/[-\s]/g, '').toUpperCase() : '';
   }
 
+  // An ISBN names a whole volume. It identifies the work only for these types (or an entry
+  // with no type); a chapter, conference paper or encyclopedia entry shares its volume's ISBN
+  // (and often its address) with every other contribution to it.
+  const WHOLE_VOLUME_TYPES = new Set(['book', 'report', 'thesis', 'classic', 'collection', 'standard']);
+  const CONTRIBUTION_TYPES = new Set(['chapter', 'paper-conference', 'entry', 'entry-dictionary', 'entry-encyclopedia']);
+  function isbnNamesWork(item) {
+    return !item?.type || WHOLE_VOLUME_TYPES.has(item.type);
+  }
+
   /** [year, month, day] without a month or day that doesn't exist: [2024, 2, 31] → [2024, 2]. */
   function validDateParts(parts) {
     const [year, month, day] = parts;
@@ -343,12 +352,12 @@
   function findDuplicate(newItem, existing, { matchUrl = true, strict = false } = {}) {
     const isbn = normalizedIsbn(newItem);
     const title = normalizeTitle(newItem.title);
-    // Chapters carry their book's ISBN, so an ISBN alone doesn't make a chapter a duplicate
-    const isbnCounts = isbn && newItem.type !== 'chapter';
+    // Contributions carry their volume's ISBN, so an ISBN alone only matches whole volumes
+    const isbnCounts = isbn && isbnNamesWork(newItem);
     for (const ex of existing || []) {
       if (newItem.DOI && ex.DOI && String(newItem.DOI).toLowerCase() === String(ex.DOI).toLowerCase()) return ex;
       if (doiConflict(newItem, ex)) continue;
-      if (isbnCounts && ex.type !== 'chapter' && isbn === normalizedIsbn(ex)) return ex;
+      if (isbnCounts && isbnNamesWork(ex) && isbn === normalizedIsbn(ex)) return ex;
       if (matchUrl && newItem.URL && ex.URL && newItem.URL === ex.URL
           && !/^https?:\/\/(www\.)?(google|bing|yahoo)\./.test(newItem.URL)) return ex;
       if (strict && (newItem.DOI || ex.DOI)) continue;
@@ -536,26 +545,41 @@
       const i = list.findIndex((c) => c?.DOI && String(c.DOI).toLowerCase() === doi);
       if (i >= 0) return i;
     }
-    // A chapter shares its book's ISBN with every other chapter, so the ISBN can't pick one.
-    if (isbn && item.type !== 'chapter') {
-      const i = list.findIndex((c) => c && c.type !== 'chapter' && normalizedIsbn(c) === isbn && !doiConflict(item, c));
+    // A contribution shares its volume's ISBN with every other one, so the ISBN can't pick one
+    if (isbn && isbnNamesWork(item)) {
+      const i = list.findIndex((c) => c && isbnNamesWork(c) && normalizedIsbn(c) === isbn && !doiConflict(item, c));
       if (i >= 0) return i;
     }
     if ((doi || isbn) && !loose) return -1;
-    const urls = [...new Set([item?.URL, item?._sourceUrl].filter((u) => safeHttpUrl(u)))];
+
+    const workUrl = safeHttpUrl(item?.URL) ? item.URL : '';
+    const pageUrl = safeHttpUrl(item?._sourceUrl) ? item._sourceUrl : '';
     const title = normalizeTitle(item?.title);
+    const sameTitle = (c) => Boolean(title && title === normalizeTitle(c.title));
     const fits = (c) => {
       if (!c) return false;
       if (doi && c.DOI && String(c.DOI).toLowerCase() !== doi) return false;
       if (isbn && normalizedIsbn(c) && normalizedIsbn(c) !== isbn) return false;
-      if ((item?.type === 'chapter' || c.type === 'chapter') && !(title && title === normalizeTitle(c.title))) return false;
+      // Contributions to one volume often share its address
+      if ((CONTRIBUTION_TYPES.has(item?.type) || CONTRIBUTION_TYPES.has(c.type)) && !sameTitle(c)) return false;
       return true;
     };
-    for (const url of urls) {
-      const i = list.findIndex((c) => fits(c) && (c.URL === url || c._sourceUrl === url));
+    // 1. A saved work whose own address is this work's address, anywhere in the library
+    if (workUrl) {
+      const i = list.findIndex((c) => fits(c) && c.URL === workUrl);
       if (i >= 0) return i;
     }
-    return -1;
+    // 2. The form names an address other than the page it was opened on: the page no longer
+    //    speaks for this work, so nothing saved for that page is matched
+    if (workUrl && pageUrl && workUrl !== pageUrl) return -1;
+    const url = workUrl || pageUrl;
+    if (!url) return -1;
+    if (!workUrl) {
+      const i = list.findIndex((c) => fits(c) && c.URL === url);
+      if (i >= 0) return i;
+    }
+    // 3. A work only saved from this page (its own address is another): only with the same title
+    return list.findIndex((c) => fits(c) && c._sourceUrl === url && sameTitle(c));
   }
 
   const FIELD_LABELS = {
@@ -1185,6 +1209,7 @@ ${fragment}
     toDisplayItem,
     visitUrl,
     normalizeTitle,
+    isbnNamesWork,
     titleIsDistinctive,
     validDateParts,
     findDuplicate,
