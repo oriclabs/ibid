@@ -147,7 +147,8 @@ test("Chrome: a version already published or in review is found in the store's s
 
 test("Publish and drafts never upload over a Chrome version the store already has", () => {
   for (const file of [".github/workflows/release.yml", ".github/workflows/store-drafts.yml"]) {
-    const wf = readFileSync(file, "utf8");
+    // Windows checkouts may have CRLF line endings
+    const wf = readFileSync(file, "utf8").replace(/\r\n/g, "\n");
     const check = wf.indexOf("scripts/chrome-status.mjs");
     assert.ok(check > 0, `${file} checks Chrome's status`);
     assert.ok(check < wf.indexOf("chrome-webstore-upload-cli@4"), `${file} checks before uploading`);

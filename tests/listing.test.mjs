@@ -40,7 +40,7 @@ test('the Firefox requests carry the listing, keep the add-on ID and use only AM
   assert.equal(requests[0].body.description['en-US'], listing.description);
   assert.ok(!/\[end of description\]/.test(listing.description));
   assert.equal(requests[1].body.homepage['en-US'], 'https://ibid.oriclabs.com');
-  assert.equal(requests[0].body.support_email['en-US'], 'support@oriclabs.com');
+  assert.equal(requests[0].body.support_email['en-US'], 'ibid@oriclabs.com');
   assert.deepEqual(requests[2].body.tags, ['scholar', 'privacy']);
   assert.equal(readManifest('firefox').browser_specific_settings.gecko.id, 'ibid@ibid.tools');
   assert.throws(() => listingRequests({ ...listing, tags: ['citation'] }), /no tag "citation"/);
@@ -53,7 +53,7 @@ test('only fields that differ from the live listing are changed', () => {
   const live = {
     summary: { 'en-US': requests[0].body.summary['en-US'].replace('&', '&amp;') },
     description: { 'en-US': `${requests[0].body.description['en-US']}\r\n` },
-    support_email: { 'en-US': 'support@oriclabs.com' },
+    support_email: { 'en-US': 'ibid@oriclabs.com' },
     homepage: { url: { 'en-US': 'https://ibid.tools' }, outgoing: { 'en-US': 'https://outgoing.example/x' } },
     support_url: { url: { 'en-US': 'https://github.com/oriclabs/ibid/issues' } },
     tags: [],
