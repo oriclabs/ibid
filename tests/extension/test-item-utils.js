@@ -717,6 +717,14 @@ describe('Different works are never treated as one', () => {
     assertEqual(u.isbnNamesWork({ ISBN: isbn }), true);
     assertEqual(u.isbnNamesWork(keynote), false);
   });
+  it('a saved conference paper is found again by its address and title, for Add as for the badge', () => {
+    const saved = { ...keynote, id: 'k', URL: 'https://meeting.example/proceedings' };
+    const again = { ...keynote, URL: saved.URL, _sourceUrl: saved.URL };
+    assertEqual(u.findSavedMatch(again, [saved], { loose: true }), 0);
+    assertEqual(u.findSavedMatch(again, [saved]), 0);
+    // Another paper at the same address is not it
+    assertEqual(u.findSavedMatch({ ...again, title: 'A different paper here' }, [saved]), -1);
+  });
   it('an import skips a title match only when neither record has a DOI', () => {
     const title = 'A long shared title about coastal sediment transport';
     const noDoi = { type: 'article-journal', title };

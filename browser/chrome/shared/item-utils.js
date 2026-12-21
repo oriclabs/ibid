@@ -550,7 +550,9 @@
       const i = list.findIndex((c) => c && isbnNamesWork(c) && normalizedIsbn(c) === isbn && !doiConflict(item, c));
       if (i >= 0) return i;
     }
-    if ((doi || isbn) && !loose) return -1;
+    // An identifier that names the work decides on its own; a contribution's ISBN (its
+    // volume's) doesn't, so its address and title are still checked, as for the badge
+    if ((doi || (isbn && isbnNamesWork(item))) && !loose) return -1;
 
     const workUrl = safeHttpUrl(item?.URL) ? item.URL : '';
     const pageUrl = safeHttpUrl(item?._sourceUrl) ? item._sourceUrl : '';

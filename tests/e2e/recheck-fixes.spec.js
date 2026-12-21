@@ -370,6 +370,12 @@ test.describe('Recheck fixes', () => {
     await page.locator('#file-input').setInputFiles(file('E.json', 'A later single file'));
     await expect(page.locator('#preview-count')).toHaveText('1');
     await expect(page.locator('#preview-list')).toContainText('A later single file');
+    // Editing the paste box leaves a file's preview alone
+    await page.locator('#import-text').fill('typing something');
+    await expect(page.locator('#preview-count')).toHaveText('1');
+    // The same file chosen again is read again
+    await page.locator('#file-input').setInputFiles(file('E.json', 'The same file, chosen again'));
+    await expect(page.locator('#preview-list')).toContainText('The same file, chosen again');
     await page.close();
   });
 });

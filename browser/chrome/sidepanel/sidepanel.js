@@ -1166,14 +1166,18 @@ async function previewFiles(fileList) {
       return;
     }
     if (request !== importRequest) return;
-    if (!(await parseAndPreview(text, detectFormatFromFilename(files[i].name), { append: i > 0, request }))) return;
+    // A file's preview isn't tied to the paste box: editing the box doesn't clear it
+    if (!(await parseAndPreview(text, detectFormatFromFilename(files[i].name), { append: i > 0, fromText: false, request }))) return;
   }
 }
 
 $('#btn-browse').addEventListener('click', () => $('#file-input').click());
 $('#file-input').addEventListener('change', async (e) => {
-  await previewFiles(e.target.files);
+  // Take the files, then clear the input at once: choosing the same file again (even while
+  // a slow read is still running) must fire another change
+  const files = Array.from(e.target.files || []);
   e.target.value = '';
+  await previewFiles(files);
 });
 
 $('#btn-parse').addEventListener('click', async () => {
