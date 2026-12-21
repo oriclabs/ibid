@@ -72,3 +72,10 @@ test('the AMO token is an HS256 JWT valid for at most 5 minutes', () => {
   assert.ok(claims.jti && claims.jti !== JSON.parse(Buffer.from(amoToken('user:1:2', 'secret', 1000).split('.')[1], 'base64url')).jti);
   assert.equal(sig, createHmac('sha256', 'secret').update(`${head}.${body}`).digest('base64url'));
 });
+
+test('the Firefox data note matches the privacy policy: nothing reaches us, lookups are named', () => {
+  const note = readManifest('firefox').browser_specific_settings.gecko.data_collection_permissions.description;
+  assert.doesNotMatch(note, /does not collect|no data/i);
+  assert.match(note, /identifier/);
+  assert.match(note, /https:\/\/ibid\.oriclabs\.com\/privacy/);
+});
