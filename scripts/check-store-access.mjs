@@ -11,6 +11,24 @@
 import { amoToken } from './update-amo-listing.mjs';
 
 const env = process.env;
+
+// The shape each credential should have, to tell a mistyped or swapped value from a wrong one
+// without printing it
+const SHAPES = {
+  CHROME_CLIENT_ID: [/^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/, 'ends in .apps.googleusercontent.com'],
+  CHROME_CLIENT_SECRET: [/^GOCSPX-[\w-]+$/, 'starts with GOCSPX-'],
+  CHROME_REFRESH_TOKEN: [/^1\/\/[\w-]+$/, 'starts with 1//'],
+  AMO_JWT_ISSUER: [/^user:\d+:\d+$/, 'looks like user:12345:678'],
+  AMO_JWT_SECRET: [/^[0-9a-f]{64}$/, 'is 64 hexadecimal characters'],
+  EDGE_PRODUCT_ID: [/^[0-9a-f-]{36}$/i, 'is a GUID'],
+};
+for (const [name, [shape, expected]] of Object.entries(SHAPES)) {
+  const value = env[name];
+  if (!value) continue;
+  if (value !== value.trim()) console.log(`! ${name} has spaces or a line break around it`);
+  else if (!shape.test(value)) console.log(`! ${name} doesn't look right: it usually ${expected} (length ${value.length})`);
+  else console.log(`  ${name} has the expected form`);
+}
 const results = [];
 const report = (store, ok, text) => { results.push(ok); console.log(`${ok ? '✓' : '✗'} ${store}: ${text}`); };
 const short = async (res) => (await res.text()).replace(/\s+/g, ' ').slice(0, 300);
