@@ -48,17 +48,17 @@ Do these in order. Nothing changes for visitors until step 5.
    `support@ibid.tools` and `privacy@ibid.tools`, which the extension and the privacy policy
    use. Those addresses stay as they are.
 
-5. **Redirect ibid.tools.** In the `ibid.tools` zone:
-   - DNS: delete the records that point `ibid.tools` and `www` at GitHub Pages (`185.199.x.x`
-     and `oriclabs.github.io`). Add `A ibid.tools 192.0.2.1` and `A www 192.0.2.1`, both
-     **Proxied**. The address is a placeholder: the redirect answers before any request
-     reaches it.
-   - Rules → Redirect Rules → *Create rule*:
-     - When incoming requests match: custom filter expression
-       `(http.host eq "ibid.tools") or (http.host eq "www.ibid.tools")`
-     - Then: URL redirect, **Dynamic**, expression
-       `concat("https://ibid.oriclabs.com", http.request.uri.path)`, status **301**,
-       **Preserve query string** on.
+5. **Redirect ibid.tools.** Done with a small Worker, `website/redirect/` (`worker.js` and
+   `wrangler.toml`), on the routes `ibid.tools/*` and `www.ibid.tools/*`. It answers every
+   address with a 301 to the same path and query on ibid.oriclabs.com. The DNS records can stay
+   as they are, as long as `ibid.tools` and `www` are **Proxied** (orange cloud): the Worker
+   answers before a request reaches them. Mail is not affected.
+   ```sh
+   cd website/redirect
+   npx wrangler@4 deploy      # needs `npx wrangler login`
+   ```
+   (A Redirect Rule in the dashboard does the same; the Worker was used because wrangler's
+   login can deploy Workers but not edit rules.)
 
 6. **Retire GitHub Pages.** Repository → Settings → Pages: remove the custom domain and set
    the source to *None*. The old site's `CNAME` file is no longer in the repository.
@@ -72,8 +72,8 @@ Do these in order. Nothing changes for visitors until step 5.
    ```
 
 8. **Update the store listings** (Chrome Web Store, Edge Add-ons, Firefox Add-ons): website
-   `https://ibid.oriclabs.com` and privacy policy `https://ibid.oriclabs.com/privacy`. The text
-   is in `browser/chrome/storelisting.txt`. The redirect covers the old addresses until then.
+   `https://ibid.oriclabs.com` and privacy policy `https://ibid.oriclabs.com/privacy`. The texts
+   are in `browser/dist/*/storelisting.txt`. The redirect covers the old addresses until then.
 
 ## What must not change
 
