@@ -53,7 +53,7 @@ async function chrome() {
   const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
   if (!res.ok) return report('Chrome', false, `signed in, but reading the item failed (HTTP ${res.status}; check CHROME_PUBLISHER_ID and CHROME_EXTENSION_ID): ${await short(res)}`);
   const body = await res.json();
-  const facts = Object.entries(body).filter(([, v]) => typeof v !== 'object').map(([k, v]) => `${k}=${v}`).join(', ');
+  const facts = Object.entries(body).filter(([k, v]) => typeof v !== 'object' && !['name', 'publicKey'].includes(k)).map(([k, v]) => `${k}=${v}`).join(', ');
   report('Chrome', true, `signed in and can read the item${facts ? ` (${facts})` : ''}`);
 }
 
