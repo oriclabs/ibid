@@ -55,6 +55,9 @@ async function chrome() {
   const body = await res.json();
   const facts = Object.entries(body).filter(([k, v]) => typeof v !== 'object' && !['name', 'publicKey'].includes(k)).map(([k, v]) => `${k}=${v}`).join(', ');
   report('Chrome', true, `signed in and can read the item${facts ? ` (${facts})` : ''}`);
+  // The item's revisions (published, submitted, draft) as Chrome reports them, without the key
+  const { publicKey, name, ...status } = body;
+  console.log(`  Chrome status: ${JSON.stringify(status)}`);
 }
 
 async function firefox() {
