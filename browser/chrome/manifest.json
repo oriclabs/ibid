@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Ibid — Citation Manager",
   "version": "0.2.0",
-  "description": "Privacy-first citation manager. One-click citations in APA, MLA, Chicago, Harvard & 2,600+ styles. No account needed.",
+  "description": "Cite web pages, articles and books in any style, and keep your sources organized in a library in your browser. No account needed.",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

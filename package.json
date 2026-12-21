@@ -22,7 +22,8 @@
     "test:all": "npm test && npm run test:urls",
     "test:release": "node --test tests/release.test.mjs",
     "package": "npm run wasm:build && npm run css:build && node scripts/build-store-packages.js",
-    "screenshots": "node scripts/screenshots.cjs"
+    "screenshots": "node scripts/screenshots.cjs",
+    "check:listing": "node scripts/check-listing.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.2",
