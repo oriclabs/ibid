@@ -26,6 +26,8 @@ for (const [name, [shape, expected]] of Object.entries(SHAPES)) {
   const value = env[name];
   if (!value) continue;
   if (value !== value.trim()) console.log(`! ${name} has spaces or a line break around it`);
+  else if (name === 'CHROME_REFRESH_TOKEN' && value.startsWith('4/')) console.log(`! ${name} is an authorization code (starts with 4/), not a refresh token: exchange it for one (starts with 1//)`);
+  else if (name === 'CHROME_REFRESH_TOKEN' && value.startsWith('ya29.')) console.log(`! ${name} is an access token (starts with ya29.), which expires in an hour: use the refresh token (starts with 1//)`);
   else if (!shape.test(value)) console.log(`! ${name} doesn't look right: it usually ${expected} (length ${value.length})`);
   else console.log(`  ${name} has the expected form`);
 }
