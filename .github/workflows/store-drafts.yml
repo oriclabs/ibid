@@ -84,6 +84,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           name: draft-packages
@@ -101,6 +102,11 @@ jobs:
         run: |
           if [ -z "$EXTENSION_ID" ] || [ -z "$PUBLISHER_ID" ] || [ -z "$CLIENT_ID" ] || [ -z "$CLIENT_SECRET" ] || [ -z "$REFRESH_TOKEN" ]; then
             echo "::error::Chrome Web Store credentials are not set (see the top of release.yml)."; exit 1
+          fi
+          # Never over a version that is published or waiting for review
+          state=$(node scripts/chrome-status.mjs "${{ needs.build.outputs.version }}")
+          if [ "$state" != none ]; then
+            echo "::notice::Chrome already has ${{ needs.build.outputs.version }} ($state). No draft uploaded."; exit 0
           fi
           npx --yes chrome-webstore-upload-cli@4 upload --source "release/$PRODUCT-${{ needs.build.outputs.version }}-chrome.zip"
           echo "::notice::Chrome draft uploaded. Nothing was submitted."

@@ -8,17 +8,32 @@
 // stops after the upload: the draft waits in Partner Center, where its listing
 // can be edited, until it is submitted there or by a later run without the flag. The product ID is the one Partner
 // Center shows for the extension, not the store's item ID.
+//
+// While a submission is waiting for review (one submitted by hand in Partner Center, say), Edge
+// refuses new packages with the error code InProgressSubmission. That error carries
+// code "InProgressSubmission", so a release can leave the submission in review alone.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const API = "https://api.addons.microsoftedge.microsoft.com/v1/products";
+
+// Edge's code for "a submission is already in review", wherever in its answer it appears
+const IN_REVIEW = "InProgressSubmission";
+function failure(message, answer) {
+  const err = new Error(message);
+  if (String(answer).includes(IN_REVIEW)) err.code = IN_REVIEW;
+  return err;
+}
 
 export async function publishEdge({ zip, productId, clientId, apiKey, notes = "", submit = true, fetch = globalThis.fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms)), tries = 60 }) {
   const headers = { Authorization: `ApiKey ${apiKey}`, "X-ClientID": clientId };
   const base = `${API}/${productId}/submissions`;
 
   async function follow(res, what, statusUrl) {
-    if (res.status !== 202) throw new Error(`${what}: Edge answered ${res.status} ${await res.text()}`);
+    if (res.status !== 202) {
+      const text = await res.text();
+      throw failure(`${what}: Edge answered ${res.status} ${text}`, text);
+    }
     const op = res.headers.get("location");
     if (!op) throw new Error(`${what}: Edge gave no operation to follow`);
     let hiccups = 0;
@@ -43,7 +58,9 @@ export async function publishEdge({ zip, productId, clientId, apiKey, notes = ""
       if (body.status === "Succeeded") return body;
       // Microsoft documents only "InProgress"; anything else that is not
       // success is treated as a failure, with whatever Edge said.
-      if (body.status !== "InProgress") throw new Error(`${what} failed (${body.status}): ${body.message || ""} ${JSON.stringify(body.errors || [])}`);
+      if (body.status !== "InProgress") {
+        throw failure(`${what} failed (${body.status}): ${body.message || ""} ${JSON.stringify(body.errors || [])}`, JSON.stringify(body));
+      }
       await wait(5000);
     }
     throw new Error(`${what}: still in progress after ${tries} checks`);
@@ -73,6 +90,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error("Usage: EDGE_PRODUCT_ID=… EDGE_CLIENT_ID=… EDGE_API_KEY=… node scripts/publish-edge.mjs [--upload-only] <zip>");
     process.exit(2);
   }
-  await publishEdge({ zip: readFileSync(file), productId, clientId, apiKey, notes: process.env.EDGE_NOTES || "", submit });
+  try {
+    await publishEdge({ zip: readFileSync(file), productId, clientId, apiKey, notes: process.env.EDGE_NOTES || "", submit });
+  } catch (err) {
+    if (err.code !== IN_REVIEW) throw err;
+    // Not a failure: whatever is in review stays there. If it is an older version, run the
+    // Edge store again once that review is over.
+    console.log(`::warning::Edge already has a submission waiting for review, so nothing was uploaded. If it is not this version, publish Edge again after that review. (${err.message.slice(0, 200)})`);
+    process.exit(0);
+  }
   console.log(submit ? "Submitted to Edge Add-ons for review." : "Uploaded to the Edge Add-ons draft. Nothing was submitted.");
 }

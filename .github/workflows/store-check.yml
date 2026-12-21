@@ -35,4 +35,8 @@ jobs:
           EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-        run: node scripts/check-store-access.mjs
+        run: |
+          node scripts/check-store-access.mjs
+          # What a release would do in Chrome for this version (chrome-status.mjs, used by Publish)
+          version=$(node -p "require('./package.json').version")
+          echo "Chrome has $version: $(node scripts/chrome-status.mjs "$version")"

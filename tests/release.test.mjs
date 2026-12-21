@@ -11,6 +11,7 @@ import { join, delimiter } from "node:path";
 import test from "node:test";
 import { sectionFor } from "../scripts/release-notes.mjs";
 import { publishEdge } from "../scripts/publish-edge.mjs";
+import { versionState } from "../scripts/chrome-status.mjs";
 
 const json = (file) => JSON.parse(readFileSync(file, "utf8"));
 
@@ -108,6 +109,51 @@ test("Edge: a rejected package stops before publishing, with Microsoft's reason"
     /Upload failed \(Failed\): Invalid manifest/
   );
   assert.equal(calls.length, 2);
+});
+
+test("Edge: a submission already in review is reported as such, not uploaded over", async () => {
+  const { calls, fetch } = edgeStandIn([
+    { status: 202, headers: { location: "op-up" } },
+    { status: 200, body: { status: "Failed", errorCode: "InProgressSubmission", message: "Can't upload a new package while a submission is in progress." } },
+  ]);
+  await assert.rejects(
+    publishEdge({ zip: Buffer.from("PK"), productId: "p", clientId: "c", apiKey: "k", fetch, wait: async () => {} }),
+    (err) => err.code === "InProgressSubmission",
+  );
+  assert.equal(calls.length, 2, "nothing is published after the refusal");
+});
+
+test("Edge: any other failure has no in-review code", async () => {
+  const { fetch } = edgeStandIn([
+    { status: 202, headers: { location: "op-up" } },
+    { status: 200, body: { status: "Failed", errorCode: "InvalidPackage", message: "bad manifest" } },
+  ]);
+  await assert.rejects(
+    publishEdge({ zip: Buffer.from("PK"), productId: "p", clientId: "c", apiKey: "k", fetch, wait: async () => {} }),
+    (err) => err.code === undefined && /bad manifest/.test(err.message),
+  );
+});
+
+test("Chrome: a version already published or in review is found in the store's status", () => {
+  const status = {
+    publishedItemRevisionStatus: { state: "PUBLISHED", distributionChannels: [{ crxVersion: "0.1.0" }] },
+    submittedItemRevisionStatus: { state: "PENDING_REVIEW", distributionChannels: [{ crxVersion: "0.2.0" }] },
+  };
+  assert.equal(versionState(status, "0.2.0"), "submitted");
+  assert.equal(versionState(status, "0.1.0"), "published");
+  assert.equal(versionState(status, "0.3.0"), "none");
+  assert.equal(versionState({}, "0.2.0"), "none");
+});
+
+test("Publish and drafts never upload over a Chrome version the store already has", () => {
+  for (const file of [".github/workflows/release.yml", ".github/workflows/store-drafts.yml"]) {
+    const wf = readFileSync(file, "utf8");
+    const check = wf.indexOf("scripts/chrome-status.mjs");
+    assert.ok(check > 0, `${file} checks Chrome's status`);
+    assert.ok(check < wf.indexOf("chrome-webstore-upload-cli@4"), `${file} checks before uploading`);
+    const job = wf.slice(wf.indexOf("\n  chrome:\n"), wf.indexOf("\n  edge:\n"));
+    assert.match(job, /actions\/checkout@v5/, `${file}: the Chrome job checks out the script`);
+  }
 });
 
 test("Edge: a busy status check is retried, then the upload goes on", async () => {
