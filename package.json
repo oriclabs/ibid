@@ -20,10 +20,11 @@
     "site:check": "npm --prefix website run check",
     "test": "npm run test:rust && npm run test:js && npm run test:styles && npm run test:release",
     "test:all": "npm test && npm run test:urls",
-    "test:release": "node --test tests/release.test.mjs",
+    "test:release": "node --test tests/release.test.mjs tests/listing.test.mjs",
     "package": "npm run wasm:build && npm run css:build && node scripts/build-store-packages.js",
     "screenshots": "node scripts/screenshots.cjs",
-    "check:listing": "node scripts/check-listing.mjs"
+    "check:listing": "node scripts/check-listing.mjs",
+    "amo:listing": "node scripts/update-amo-listing.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.2",

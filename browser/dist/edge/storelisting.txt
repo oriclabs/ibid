@@ -6,7 +6,8 @@ The Edge Add-ons API can only upload and publish packages: this text and the scr
 entered by hand, and stay until you change them.
 
 Keyword rule: no word or name more than 5 times, no lists of keywords, styles, sites or
-services. Check with: node scripts/check-listing.mjs
+services. Check with: npm run check:listing
+(The description is everything between "Description:" and "[end of description]".)
 
 
 PROPERTIES
@@ -67,6 +68,7 @@ Privacy policy: https://ibid.oriclabs.com/privacy
 Website: https://ibid.oriclabs.com
 Source code: https://github.com/oriclabs/ibid
 Support: support@ibid.tools
+[end of description]
 
 Store logo 300×300:   browser/chrome/icons/ (or the 128 px icon, scaled)
 Screenshots 1280×800: tests/e2e/screenshots/ (light mode, up to 10)

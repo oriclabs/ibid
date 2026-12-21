@@ -34,6 +34,11 @@ name: Publish
 #           secrets   EDGE_CLIENT_ID, EDGE_API_KEY
 #   Website secrets   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 # Brave installs from the Chrome Web Store, so it needs nothing of its own.
+#
+# Store listings: the Firefox job also sets the AMO listing text from
+# browser/dist/firefox/storelisting.txt (firefox-listing.yml does it on its own).
+# Chrome and Edge have no listing API: paste browser/dist/{chrome,edge}/storelisting.txt
+# into their dashboards by hand when the text changes.
 
 on:
   push:
@@ -246,6 +251,8 @@ jobs:
       && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
+      # For the listing text and its upload script (the packages come from the build job)
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           name: packages
@@ -265,3 +272,15 @@ jobs:
           npx --yes web-ext@10 sign --channel listed --approval-timeout 0 \
             --source-dir release/firefox --artifacts-dir release/amo \
             --upload-source-code "release/$PRODUCT-${{ needs.plan.outputs.version }}-source.zip"
+      # AMO is the one store whose listing has an API: summary, description, homepage, support
+      # details and tags come from browser/dist/firefox/storelisting.txt. Only what differs is
+      # sent. A refusal is shown here but doesn't undo the upload above; Actions > Update
+      # Firefox listing sends it again on its own.
+      - name: Update the Firefox listing
+        continue-on-error: true
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          node scripts/update-amo-listing.mjs || {
+            echo "::warning::The Firefox listing was not updated. Run Actions > Update Firefox listing on main to send it again."; exit 1; }

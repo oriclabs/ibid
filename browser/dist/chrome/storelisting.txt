@@ -6,7 +6,8 @@ The Chrome Web Store API can only upload and publish packages: this text, the sc
 the privacy answers are entered by hand, and stay until you change them.
 
 Keyword rule (Chrome spam policy): no word or name more than 5 times, no lists of keywords,
-styles, sites or services. Check with: node scripts/check-listing.mjs
+styles, sites or services. Check with: npm run check:listing
+(The description is everything between "Description:" and "[end of description]".)
 
 
 STORE LISTING TAB
@@ -53,6 +54,7 @@ Privacy policy: https://ibid.oriclabs.com/privacy
 Website: https://ibid.oriclabs.com
 Source code: https://github.com/oriclabs/ibid
 Support: support@ibid.tools
+[end of description]
 
 Graphic assets:
   Store icon 128×128:        browser/chrome/icons/icon-128.png

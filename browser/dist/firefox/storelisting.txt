@@ -1,12 +1,28 @@
 FIREFOX ADD-ONS (AMO) LISTING · Ibid 0.2.0
 ==========================================
 
-Copy each field into the Developer Hub (https://addons.mozilla.org/developers/addon/ibid/edit),
-or let the AMO API set the summary, description, homepage and support details (AMO is the one
-store whose API can edit a listing). Screenshots are uploaded on the same page.
+This listing is sent to AMO automatically: the Publish workflow's Firefox job sets the summary,
+description, homepage, support email, support site and tags from this file after uploading a
+version, and "Update Firefox listing" (Actions) sends it on its own. Try it with:
+  npm run amo:listing -- --dry-run
+The name, categories and screenshots are set by hand in the Developer Hub
+(https://addons.mozilla.org/developers/addon/ibid-citation-manager/edit).
 
 Keyword rule: no word or name more than 5 times, no lists of keywords, styles, sites or
-services. Check with: node scripts/check-listing.mjs
+services. Check with: npm run check:listing
+(The description is everything between "Description:" and "[end of description]".)
+
+Add-on ID: ibid@ibid.tools (never change it: it is how Firefox finds existing installs)
+
+
+DESCRIBE ADD-ON
+---------------
+
+Name: Ibid — Citation Manager
+
+Summary (250 chars max):
+Cite web pages, articles and books in any style, and keep your sources organized in a library in your browser. No account, no tracking.
+[end of description]".)
 
 Add-on ID: ibid@ibid.tools (never change it: it is how Firefox finds existing installs)
 
@@ -47,10 +63,12 @@ YOUR DATA STAYS WITH YOU
 • Before deletes, merges and restores, a backup is kept that you can put back from Settings.
 
 Privacy policy: https://ibid.oriclabs.com/privacy
+Website: https://ibid.oriclabs.com
 Source code: https://github.com/oriclabs/ibid
+[end of description]
 
-Categories: Other (AMO has no category for research tools)
-Tags (each once): citation, bibliography, research, students, academic
+Categories (by hand): Search Tools, Web Development (as now; AMO has no research category)
+Tags: scholar, privacy
 Homepage: https://ibid.oriclabs.com
 Support email: support@ibid.tools
 Support site: https://github.com/oriclabs/ibid/issues
