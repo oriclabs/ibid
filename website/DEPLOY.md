@@ -55,8 +55,8 @@ Do these in order. Nothing changes for visitors until step 5.
 4. **Put ibid.tools on Cloudflare**, if it isn't already: *Add a site* → `ibid.tools` → Free
    plan, then change the nameservers at the registrar. Before switching, check that Cloudflare
    imported every existing record. **Keep the MX and TXT records**: they deliver mail for
-   `support@ibid.tools` and `privacy@ibid.tools`, which the extension and the privacy policy
-   use. Those addresses stay as they are.
+   `privacy@ibid.tools`, which the privacy policy uses. Support mail goes to
+   `support@oriclabs.com` (Cloudflare Email Routing on oriclabs.com).
 
 5. **Redirect ibid.tools.** Done with a small Worker, `website/redirect/` (`worker.js` and
    `wrangler.toml`), on the routes `ibid.tools/*` and `www.ibid.tools/*`. It answers every

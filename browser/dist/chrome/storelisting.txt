@@ -53,7 +53,7 @@ YOUR DATA STAYS WITH YOU
 Privacy policy: https://ibid.oriclabs.com/privacy
 Website: https://ibid.oriclabs.com
 Source code: https://github.com/oriclabs/ibid
-Support: support@ibid.tools
+Support: support@oriclabs.com
 [end of description]
 
 Graphic assets:

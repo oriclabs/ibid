@@ -21,7 +21,7 @@ const OPTIONAL_HOSTS = new Set([
 ]);
 
 // Crossref and Wikipedia ask API clients to say who they are and how to reach them
-const USER_AGENT = `Ibid/${globalThis.chrome?.runtime?.getManifest?.().version || '0'} (citation-manager; mailto:support@ibid.tools)`;
+const USER_AGENT = `Ibid/${globalThis.chrome?.runtime?.getManifest?.().version || '0'} (citation-manager; mailto:support@oriclabs.com)`;
 
 export const NEEDS_ACCESS_MESSAGE = 'needs Scholarly API access. You can grant it in Settings.';
 
