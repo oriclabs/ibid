@@ -1,0 +1,130 @@
+name: Upload store drafts
+
+# Builds the extension and uploads it to the Chrome Web Store and Edge Add-ons as a DRAFT:
+# nothing is submitted for review and nothing changes for users. In each dashboard the draft
+# then has this package, so its listing, screenshots and privacy answers can be edited and
+# saved on top of it. Submitting happens later: by the Publish workflow when main is released
+# (it uploads its own build over the draft, keeping the saved listing, and submits), or by
+# pressing Submit in the dashboard.
+#
+# Firefox has no drafts (an upload goes straight to review), so it is not uploaded here.
+#
+# Start it by pushing a tag (works from any branch, e.g. next):
+#   git tag store-draft-v0.2.0 next && git push origin store-draft-v0.2.0
+# or, once this file is on main: Actions > Upload store drafts > Run workflow.
+# The tag's version must match package.json. Uses the same credentials as Publish.
+
+on:
+  push:
+    tags: ['store-draft-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: store-drafts
+  cancel-in-progress: false
+
+env:
+  PRODUCT: ibid
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - id: version
+        run: |
+          v=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "store-draft-v$v" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $v (use store-draft-v$v)."; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/ibid-core -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.14.0
+
+      - name: Build and test
+        run: |
+          npm install --no-audit --no-fund
+          npm run wasm:build
+          npm run css:build
+          npm test
+
+      - name: Package
+        run: |
+          v=${{ steps.version.outputs.version }}
+          git diff --exit-code --stat -- browser/chrome browser/firefox
+          node scripts/build-store-packages.js
+          mkdir -p release
+          for browser in chrome edge; do
+            cp "browser/dist/$browser/$PRODUCT-$browser-v$v.zip" "release/$PRODUCT-$v-$browser.zip"
+          done
+          ls -l release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: draft-packages
+          path: release
+          retention-days: 30
+
+  chrome:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: draft-packages
+          path: release
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Upload the Chrome Web Store draft
+        env:
+          EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID }}
+          PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
+          CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+        run: |
+          if [ -z "$EXTENSION_ID" ] || [ -z "$PUBLISHER_ID" ] || [ -z "$CLIENT_ID" ] || [ -z "$CLIENT_SECRET" ] || [ -z "$REFRESH_TOKEN" ]; then
+            echo "::error::Chrome Web Store credentials are not set (see the top of release.yml)."; exit 1
+          fi
+          npx --yes chrome-webstore-upload-cli@4 upload --source "release/$PRODUCT-${{ needs.build.outputs.version }}-chrome.zip"
+          echo "::notice::Chrome draft uploaded. Nothing was submitted."
+
+  edge:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: draft-packages
+          path: release
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Upload the Edge Add-ons draft
+        env:
+          EDGE_PRODUCT_ID: ${{ vars.EDGE_PRODUCT_ID }}
+          EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+        run: |
+          if [ -z "$EDGE_PRODUCT_ID" ] || [ -z "$EDGE_CLIENT_ID" ] || [ -z "$EDGE_API_KEY" ]; then
+            echo "::error::Edge Add-ons credentials are not set (see the top of release.yml)."; exit 1
+          fi
+          node scripts/publish-edge.mjs --upload-only "release/$PRODUCT-${{ needs.build.outputs.version }}-edge.zip"
+          echo "::notice::Edge draft uploaded. Nothing was submitted."
