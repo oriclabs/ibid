@@ -4,14 +4,16 @@
 //     node scripts/publish-edge.mjs release/name-1.2.0-edge.zip
 //
 // Edge Add-ons API v1.1: upload the package to the draft, wait for it to be
-// processed, then publish the draft. The product ID is the one Partner
+// processed, then publish the draft. With --upload-only (or submit: false) it
+// stops after the upload: the draft waits in Partner Center, where its listing
+// can be edited, until it is submitted there or by a later run without the flag. The product ID is the one Partner
 // Center shows for the extension, not the store's item ID.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const API = "https://api.addons.microsoftedge.microsoft.com/v1/products";
 
-export async function publishEdge({ zip, productId, clientId, apiKey, notes = "", fetch = globalThis.fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms)), tries = 60 }) {
+export async function publishEdge({ zip, productId, clientId, apiKey, notes = "", submit = true, fetch = globalThis.fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms)), tries = 60 }) {
   const headers = { Authorization: `ApiKey ${apiKey}`, "X-ClientID": clientId };
   const base = `${API}/${productId}/submissions`;
 
@@ -53,6 +55,7 @@ export async function publishEdge({ zip, productId, clientId, apiKey, notes = ""
     body: zip,
   });
   await follow(upload, "Upload", `${base}/draft/package/operations`);
+  if (!submit) return null;
   const publish = await fetch(base, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
@@ -62,12 +65,14 @@ export async function publishEdge({ zip, productId, clientId, apiKey, notes = ""
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [file] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const submit = !args.includes("--upload-only");
+  const [file] = args.filter((a) => !a.startsWith("--"));
   const { EDGE_PRODUCT_ID: productId, EDGE_CLIENT_ID: clientId, EDGE_API_KEY: apiKey } = process.env;
   if (!file || !productId || !clientId || !apiKey) {
-    console.error("Usage: EDGE_PRODUCT_ID=… EDGE_CLIENT_ID=… EDGE_API_KEY=… node scripts/publish-edge.mjs <zip>");
+    console.error("Usage: EDGE_PRODUCT_ID=… EDGE_CLIENT_ID=… EDGE_API_KEY=… node scripts/publish-edge.mjs [--upload-only] <zip>");
     process.exit(2);
   }
-  await publishEdge({ zip: readFileSync(file), productId, clientId, apiKey, notes: process.env.EDGE_NOTES || "" });
-  console.log("Submitted to Edge Add-ons for review.");
+  await publishEdge({ zip: readFileSync(file), productId, clientId, apiKey, notes: process.env.EDGE_NOTES || "", submit });
+  console.log(submit ? "Submitted to Edge Add-ons for review." : "Uploaded to the Edge Add-ons draft. Nothing was submitted.");
 }

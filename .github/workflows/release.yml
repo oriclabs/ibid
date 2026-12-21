@@ -35,6 +35,10 @@ name: Publish
 #   Website secrets   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 # Brave installs from the Chrome Web Store, so it needs nothing of its own.
 #
+# Drafts: store-drafts.yml uploads a build to Chrome and Edge without submitting
+# (push a tag store-draft-v<version>), so listings can be edited on the draft first.
+# The jobs here upload their own build over such a draft and submit it.
+#
 # Store listings: the Firefox job also sets the AMO listing text from
 # browser/dist/firefox/storelisting.txt (firefox-listing.yml does it on its own).
 # Chrome and Edge have no listing API: paste browser/dist/{chrome,edge}/storelisting.txt
@@ -213,7 +217,10 @@ jobs:
           if [ -z "$EXTENSION_ID" ] || [ -z "$PUBLISHER_ID" ] || [ -z "$CLIENT_ID" ] || [ -z "$CLIENT_SECRET" ] || [ -z "$REFRESH_TOKEN" ]; then
             echo "::error::Chrome Web Store credentials are not set (see the top of release.yml)."; exit 1
           fi
-          npx --yes chrome-webstore-upload-cli@4 --source "release/$PRODUCT-${{ needs.plan.outputs.version }}-chrome.zip"
+          # Uploads this build (replacing a draft from store-drafts.yml; listing edits saved in
+          # the dashboard stay) and submits it for review
+          npx --yes chrome-webstore-upload-cli@4 --source "release/$PRODUCT-${{ needs.plan.outputs.version }}-chrome.zip" || {
+            echo "::error::Chrome refused the upload or the submission. If a draft of this version is already in the Developer Dashboard (store-drafts.yml), press Submit for review there."; exit 1; }
 
   edge:
     # After the GitHub release when this run makes one; never after a failed one

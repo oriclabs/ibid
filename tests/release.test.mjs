@@ -55,6 +55,25 @@ function edgeStandIn(script) {
   return { calls, fetch };
 }
 
+test("Edge: a draft upload stops after the upload and never submits", async () => {
+  const { calls, fetch } = edgeStandIn([
+    { status: 202, headers: { location: "op-up" } },
+    { status: 200, body: { status: "Succeeded" } },
+  ]);
+  const result = await publishEdge({ zip: Buffer.from("PK"), productId: "p1", clientId: "c1", apiKey: "k1", submit: false, fetch, wait: async () => {} });
+  assert.equal(result, null);
+  const base = "https://api.addons.microsoftedge.microsoft.com/v1/products/p1/submissions";
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), [`POST ${base}/draft/package`, `GET ${base}/draft/package/operations/op-up`]);
+});
+
+test("store drafts can only upload: no submit, publish or Firefox step", () => {
+  const wf = readFileSync(".github/workflows/store-drafts.yml", "utf8");
+  const runs = wf.split("\n").filter((l) => /^\s*(run:|npx|node )/.test(l) || /^\s{10}\S/.test(l)).join("\n");
+  assert.match(wf, /chrome-webstore-upload-cli@4 upload /);
+  assert.match(wf, /publish-edge\.mjs --upload-only /);
+  assert.doesNotMatch(runs, /web-ext|update-amo-listing|chrome-webstore-upload-cli@4 (publish|--source)|gh release|pages deploy/);
+});
+
 test("Edge: uploads the zip, waits for it, then publishes", async () => {
   const { calls, fetch } = edgeStandIn([
     { status: 202, headers: { location: "op-up" } },
