@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 // Shared test helpers and fixtures
 
 use ibid_core::csl::locale::Locale;

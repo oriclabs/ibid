@@ -1,0 +1,122 @@
+---
+import Base from '../layouts/Base.astro';
+import StyleExample from '../components/StyleExample.astro';
+import site from '../data/site.json';
+---
+<Base
+  title="Ibid: a citation manager that keeps your library in your browser"
+  description="Ibid reads citation details from the page you are on, formats them in 68 built-in styles, and keeps your library on your own device. Free for Chrome, Edge, Firefox and Brave."
+>
+  <section class="hero">
+    <div class="wrap">
+      <div>
+        <p class="eyebrow">Version {site.version} · Free and open source</p>
+        <h1>A citation manager that keeps your library in your browser</h1>
+        <p class="lede">
+          Ibid reads the citation details from the page you are on, formats them in any of 68
+          built-in styles, and saves your library on your own device. There is no account, and
+          nothing is sent anywhere unless Ibid is looking something up for you.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="#install">Add Ibid to your browser</a>
+          <a class="btn" href="/privacy">Read the privacy policy</a>
+        </div>
+      </div>
+      <StyleExample />
+    </div>
+  </section>
+
+  <section class="install" id="install" aria-labelledby="install-title">
+    <div class="wrap">
+      <h2 id="install-title">Install from your browser's store</h2>
+      <div class="stores">
+        {site.stores.map((s) => (
+          <a class="store" href={s.url}>
+            <strong>{s.browser}</strong>
+            <span>{s.store}</span>
+          </a>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="features" aria-labelledby="features-title">
+    <div class="wrap">
+      <h2 id="features-title">What it does</h2>
+      <p>
+        Click the Ibid icon on an article, a book page or any web page. Check the details,
+        pick a style, and copy the citation or add it to a project.
+      </p>
+      <dl class="features">
+        <div>
+          <dt>Reads the page you are citing</dt>
+          <dd>Publishers describe their articles in the page itself, for search engines and
+            reference managers. Ibid reads those descriptions (Highwire Press, Dublin Core,
+            PRISM, JSON-LD and COinS), and falls back to the page's own title and byline.</dd>
+        </div>
+        <div>
+          <dt>Fills in the rest from an identifier</dt>
+          <dd>Paste a DOI, ISBN, PubMed ID or arXiv ID and Ibid looks up the full record in
+            OpenAlex, Crossref, Open Library, Google Books or PubMed.</dd>
+        </div>
+        <div>
+          <dt>68 styles built in, more on request</dt>
+          <dd>APA, MLA, Chicago, Harvard, Nature, OSCOLA and 62 others work offline. Any other
+            style in the official Citation Style Language collection can be downloaded when you
+            search for it.</dd>
+        </div>
+        <div>
+          <dt>A library in the side panel</dt>
+          <dd>Sort citations into projects, tag them, star them, and keep notes and quotes with
+            each one. Ibid finds duplicates and merges them without losing your notes or tags.</dd>
+        </div>
+        <div>
+          <dt>Brings your references with you</dt>
+          <dd>Import BibTeX, RIS, CSL-JSON, EndNote XML, MEDLINE and CSV files. Export to BibTeX,
+            RIS, CSL-JSON, CSV, YAML or a Word bibliography.</dd>
+        </div>
+        <div>
+          <dt>Keeps a copy before big changes</dt>
+          <dd>Before you delete several citations, merge duplicates or restore a backup, Ibid
+            saves a copy of your library that you can put back from Settings.</dd>
+        </div>
+        <div>
+          <dt>Works from the right-click menu</dt>
+          <dd>Cite a link to a DOI or ISBN without opening it, look up an identifier you have
+            selected, or import every DOI in a selected reference list.</dd>
+        </div>
+        <div>
+          <dt>Formats citations on your computer</dt>
+          <dd>The formatting engine is written in Rust and runs inside the extension, so it
+            works offline and nothing about your library leaves your device to be formatted.</dd>
+        </div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="section" id="privacy" aria-labelledby="privacy-title">
+    <div class="wrap">
+      <h2 id="privacy-title">Where your data goes</h2>
+      <p>
+        Your library is stored by your browser, on your device. Ibid has no server, no
+        account and no analytics. It contacts a lookup service when you open Ibid on a page
+        (this can be turned off) or ask it to cite or look something up, and sends only the
+        identifier, title or page address it is looking up.
+      </p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">Service</th><th scope="col">What Ibid sends</th><th scope="col">When</th></tr></thead>
+          <tbody>
+            <tr><td>OpenAlex, Crossref</td><td>A DOI, or a title to search for</td><td>Looking up an article</td></tr>
+            <tr><td>Open Library, Google Books</td><td>An ISBN</td><td>Looking up a book</td></tr>
+            <tr><td>PubMed (NCBI)</td><td>A PubMed ID</td><td>Looking up a medical article</td></tr>
+            <tr><td>arXiv, Semantic Scholar, Wikipedia, doi.org</td><td>An arXiv ID, DOI or page address</td><td>Only if you have allowed that service in Settings</td></tr>
+            <tr><td>GitHub</td><td>The name of a style file</td><td>Downloading a style that is not built in</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">The <a href="/privacy">privacy policy</a> lists every permission Ibid asks
+        for and why. The source code is <a href={site.repo}>on GitHub</a>, so you can check it.</p>
+    </div>
+  </section>
+</Base>

@@ -1,0 +1,176 @@
+---
+import Base from '../layouts/Base.astro';
+---
+<Base title="Privacy policy · Ibid" description="Your citation library stays on your device, and Ibid has no servers. This policy lists everything Ibid sends to look up a source, and every permission." path="/privacy">
+  <article class="wrap">
+    <div class="prose">
+      <h1>Privacy policy</h1>
+      <p class="updated">Last updated: December 21, 2026</p>
+
+      <p class="summary"><strong>Summary:</strong> We have no servers, no analytics and no
+        accounts, and we never receive any of your data. Your library and settings stay in your
+        browser, and all citation formatting happens there. To look up a source's details, Ibid
+        sends its identifier, title or address to public scholarly services (section 3), and
+        nothing else leaves your device.</p>
+
+      <h2>1. What data leaves your device</h2>
+      <p>Nothing is ever sent to us: we have no servers and cannot see your data. Your library,
+        notes, projects and settings stay on your device (section 6).</p>
+      <p>To look up the details of a source you are citing, Ibid sends one of these to the
+        public services listed in section 3, and nothing more:</p>
+      <ul>
+        <li>an identifier: a DOI, ISBN, PMID or arXiv ID;</li>
+        <li>the page's title, when the page you are citing has no identifier;</li>
+        <li>the page's address, only if you have allowed Wikipedia access (section 4).</li>
+      </ul>
+      <p>Downloading a citation style sends only the style's file name. Store privacy forms call
+        page titles and addresses "website content" and "web history", so Ibid's store listings
+        declare them. They are sent only for the page you open Ibid on or the identifier you
+        enter, only to complete that citation, and are never sold, shared for any other purpose
+        or used for advertising. Ibid sends no personal information, no list of the pages you
+        visit, and nothing about who you are. You can turn automatic lookups off in Settings.</p>
+
+      <h2>2. How Ibid works</h2>
+      <p>Ibid is a browser extension that processes citations entirely within your browser:</p>
+      <ul>
+        <li>Citation formatting is performed by a Rust/WebAssembly engine running locally in the
+          browser's service worker.</li>
+        <li>Metadata is read from a page only when you open Ibid on it. On Chrome, Edge and Brave
+          the script is added to the page at that moment, using the <code>activeTab</code>
+          permission. On Firefox, the script is loaded with each page but stays idle until you
+          open Ibid. It sends nothing by itself.</li>
+        <li>Your citation library is stored in <code>chrome.storage.local</code> on your device.
+          It is never transmitted anywhere.</li>
+        <li>68 citation styles are bundled with the extension and loaded locally. No network
+          requests are made to load them.</li>
+      </ul>
+
+      <h2>3. Network requests</h2>
+      <p>Ibid makes network requests in two situations: automatically when you open it on a
+        page, and when you ask it to look something up.</p>
+      <p><strong>Automatic lookup, when you open Ibid on a page.</strong> When Ibid finds a DOI,
+        ISBN, PMID or arXiv ID on the page you are citing, it looks up the complete record. If
+        there is no identifier but the page has a title and lists no author, Ibid may send the
+        page title to OpenAlex to search for a match. If you have allowed Wikipedia access (see
+        section 4), Ibid may also send the page's address to Citoid, without its #fragment,
+        login or tracking and session parameters. If you have allowed doi.org access, the DOI of
+        a PDF you cite is looked up there. Local and intranet addresses are never sent. Nothing is
+        requested in the background. You can turn automatic lookups off in Settings (Look up
+        details automatically): then opening Ibid on a page sends nothing, and only the lookups
+        you ask for, listed next, send a request.</p>
+      <p><strong>Lookups you ask for</strong>, whatever the automatic setting: pressing Enhance
+        after pasting an identifier or address; the right-click items Cite this page, Cite linked
+        page, Look up selected DOI/ISBN and Import DOIs from selection; and typing
+        <code>cite</code> and an identifier or address in the address bar. These send the
+        identifier, the selected text's DOIs or ISBNs, or the page or link address (cleaned as
+        above) to the same services.</p>
+      <p>Each lookup tries several sources in turn. Only what is listed below is sent, never
+        personal data, browsing history or cookies:</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">Service</th><th scope="col">Address</th><th scope="col">When</th><th scope="col">Data sent</th></tr></thead>
+          <tbody>
+            <tr><td>OpenAlex</td><td>api.openalex.org</td><td>DOI lookup (first choice), title search</td><td>DOI or title</td></tr>
+            <tr><td>Crossref</td><td>api.crossref.org</td><td>DOI lookup (fallback)</td><td>DOI only</td></tr>
+            <tr><td>Open Library</td><td>openlibrary.org</td><td>ISBN lookup (first choice)</td><td>ISBN only</td></tr>
+            <tr><td>Google Books</td><td>googleapis.com/books</td><td>ISBN lookup (fallback)</td><td>ISBN only</td></tr>
+            <tr><td>NCBI / PubMed</td><td>eutils.ncbi.nlm.nih.gov, api.ncbi.nlm.nih.gov</td><td>PMID lookup</td><td>PMID only</td></tr>
+            <tr><td>arXiv *</td><td>arxiv.org</td><td>arXiv paper details</td><td>arXiv ID only</td></tr>
+            <tr><td>Semantic Scholar *</td><td>api.semanticscholar.org</td><td>arXiv papers (fallback)</td><td>arXiv ID only</td></tr>
+            <tr><td>Citoid (Wikipedia) *</td><td>en.wikipedia.org/api</td><td>Citation from a web address</td><td>Page address only</td></tr>
+            <tr><td>doi.org *</td><td>doi.org</td><td>DOI details for a PDF you cite, and DOIs Crossref doesn't hold (the agency that registered the DOI, such as Crossref or DataCite, answers); otherwise the publisher's page</td><td>DOI only</td></tr>
+            <tr><td>GitHub</td><td>raw.githubusercontent.com</td><td>Downloading a citation style that is not built in</td><td>Style file name only</td></tr>
+            <tr><td>GitHub</td><td>api.github.com</td><td>Searching for more citation styles, when no built-in style matches</td><td>Nothing (downloads the list of styles)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>* These services need optional permissions (see section 4) and are contacted only if
+        you have granted them. Without them, Ibid uses the other services, which need no extra
+        permission.</p>
+      <p>All of these services are public and free. Requests to each one are spaced at least
+        200 ms apart, to avoid overloading them.</p>
+
+      <h2>4. Permissions explained</h2>
+      <p>Required permissions, granted at install:</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">Permission</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr><td><code>activeTab</code></td><td>Read the current page's citation details when you click the Ibid icon. Only the active tab, only when you click.</td></tr>
+            <tr><td><code>scripting</code></td><td>Add the script that reads those details to the current page, when you ask.</td></tr>
+            <tr><td><code>storage</code></td><td>Save your citations, projects and settings on your device.</td></tr>
+            <tr><td><code>unlimitedStorage</code></td><td>Let your library grow past the browser's default limit. It still stays on your device.</td></tr>
+            <tr><td><code>sidePanel</code></td><td>Open the library beside the page you are reading.</td></tr>
+            <tr><td><code>contextMenus</code></td><td>Add “Cite this page”, “Cite linked page” and “Import DOIs” to the right-click menu.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Optional permissions, requested only when needed:</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">Site</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr><td>arxiv.org</td><td>Complete author lists and details for arXiv papers. Without it, arXiv papers may have incomplete authors.</td></tr>
+            <tr><td>api.semanticscholar.org</td><td>Another source for computer science papers when arXiv is unavailable.</td></tr>
+            <tr><td>en.wikipedia.org</td><td>Turn any web address into citation details with Wikipedia's Citoid service.</td></tr>
+            <tr><td>doi.org</td><td>Follow a DOI to the publisher's page and read the citation details there.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Optional permissions are never granted automatically. You are asked only when Ibid
+        needs one for a particular citation, and you can turn them on or off at any time in
+        Settings under Scholarly API Access. On Firefox, which treats the page-reading script as
+        access to every site, Ibid still uses these services only after you turn access on.</p>
+      <p>On Chrome, Edge and Brave, Ibid does not ask for access to all sites, and on no browser
+        does it ask for <code>tabs</code>, <code>webRequest</code>, <code>identity</code> or
+        other broad permissions. On Firefox, the idle page script described in section 2 means
+        Ibid must be declared on all sites, because adding it on demand was unreliable there.
+        Firefox also requires the lookup services (OpenAlex, Crossref, Open Library, Google
+        Books, NCBI and GitHub) to be declared up front.</p>
+
+      <h2>5. Content Security Policy</h2>
+      <p>The extension's Content Security Policy includes <code>wasm-unsafe-eval</code>, which
+        is needed to run the WebAssembly citation engine. It does not allow arbitrary code to
+        run: only the compiled WebAssembly bundled with the extension.</p>
+
+      <h2>6. Data storage</h2>
+      <ul>
+        <li>Your citations, projects and settings are stored in <code>chrome.storage.local</code>
+          on your device, and are not sent to any server.</li>
+        <li>Before a change to many citations (deleting several, merging duplicates, deleting a
+          project, restoring a backup) and when Ibid is updated, a copy of your library is kept
+          on your device, so it can be put back from Settings. The last five copies are kept.</li>
+        <li>You can export your library at any time (BibTeX, RIS, CSL-JSON and other formats).</li>
+        <li>To delete everything, use two steps in Settings: Clear All Data removes your library,
+          projects, tags and settings but keeps one more copy under Automatic backups, so a
+          mistaken click can be undone; Delete backups, under Automatic backups, then removes the
+          copies.</li>
+        <li>Uninstalling the extension removes all of its stored data.</li>
+      </ul>
+
+      <h2>7. Third-party services</h2>
+      <p>Ibid uses no third-party analytics, advertising, crash reporting or tracking. The
+        extension contains no third-party scripts, SDKs or pixels.</p>
+
+      <h2>8. This website</h2>
+      <p>ibid.oriclabs.com has no cookies, no analytics and no third-party scripts. It is
+        served by Cloudflare, which handles each request and may keep standard server logs.
+        If you switch between light and dark, that choice is saved in your own browser.</p>
+
+      <h2>9. Children's privacy</h2>
+      <p>Ibid has no accounts and no registration, and keeps no data about anyone, including
+        children. Lookups (section 3) carry no information about who is using Ibid.</p>
+
+      <h2>10. Changes to this policy</h2>
+      <p>If this policy changes, the date at the top will change and the extension's changelog
+        will say so. A change would concern a new feature that sends something new (cloud sync,
+        for example), which would always be opt-in and clearly disclosed.</p>
+
+      <h2>11. Contact</h2>
+      <p>Questions about this policy: <a href="mailto:privacy@ibid.tools">privacy@ibid.tools</a>.</p>
+      <p>In plain English: Ibid is a tool that runs on your computer. We built it because
+        other citation tools collect data, show ads or waste your bandwidth. We don't. We can't
+        see your citations, we don't know who you are, and we like it that way.</p>
+    </div>
+  </article>
+</Base>

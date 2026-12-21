@@ -1,115 +1,112 @@
-FIREFOX ADD-ONS (AMO) LISTING
-===============================
+FIREFOX ADD-ONS (AMO) LISTING · Ibid 0.2.0
+==========================================
+
+This listing is sent to AMO automatically: the Publish workflow's Firefox job sets the summary,
+description, homepage, support email, support site and tags from this file after uploading a
+version, and "Update Firefox listing" (Actions) sends it on its own. Try it with:
+  npm run amo:listing -- --dry-run
+The name, categories and screenshots are set by hand in the Developer Hub
+(https://addons.mozilla.org/developers/addon/ibid-citation-manager/edit).
+
+Keyword rule: no word or name more than 5 times, no lists of keywords, styles, sites or
+services. Check with: npm run check:listing
+(The description is everything between "Description:" and "[end of description]".)
+
+Add-on ID: ibid@ibid.tools (never change it: it is how Firefox finds existing installs)
+
+
+DESCRIBE ADD-ON
+---------------
 
 Name: Ibid — Citation Manager
 
 Summary (250 chars max):
-One-click citations in APA, MLA, Chicago, Harvard & 2,600+ styles. Privacy-first citation manager powered by Rust/WASM. No account needed. All processing local.
+Cite web pages, articles and books in any style, and keep your sources organized in a library in your browser. No account, no tracking.
+[end of description]".)
 
-Category: Web Development (closest AMO match for academic tools)
+Add-on ID: ibid@ibid.tools (never change it: it is how Firefox finds existing installs)
 
-License: MIT
 
----
+DESCRIBE ADD-ON
+---------------
+
+Name: Ibid — Citation Manager
+
+Summary (250 chars max):
+Cite web pages, articles and books in any style, and keep your sources organized in a library in your browser. No account, no tracking.
 
 Description:
 
-Ibid — from Latin "ibidem," meaning "in the same place" — is a citation manager built for students, researchers, and academics who need accurate references without compromising their privacy.
-
-Ibid runs a full Citation Style Language (CSL) engine directly in your browser using WebAssembly. All citation processing happens locally on your device. No data is sent to external servers. No account is required.
+Ibid (Latin for "in the same place") turns the page you are reading into a formatted reference in one click, and keeps what you save in a library on your own computer.
 
 HOW IT WORKS
+1. Open a journal article, a book page, a news story or any other website.
+2. Click the Ibid icon. The title, authors, date and identifiers are read from the page.
+3. Check the details, pick a style and copy the result, or save it to a project.
 
-1. Visit any webpage, journal article, or book page
-2. Click the Ibid icon — metadata is extracted automatically
-3. Choose your citation style and copy the formatted reference
+WHAT YOU CAN DO
+• Format in 68 built-in styles, including APA, MLA and Chicago, or download any other official CSL style, which then works offline
+• Fill in missing details from a DOI, ISBN, PubMed ID or arXiv ID
+• Read details from PDFs, including identifiers printed inside them
+• Organize saved sources into projects, with stars, tags and notes
+• Find and merge duplicates without mixing up different works
+• Import and export BibTeX, RIS and CSL-JSON, or export a bibliography as text, HTML or Markdown
+• Keep working in the sidebar while you browse
+• Type "cite" in the address bar to search what you have saved, or add something new
+• Keyboard shortcuts, light and dark themes, and screen reader support
 
-Ibid supports one-click citing from academic publishers, news sites, and general webpages.
+YOUR DATA STAYS WITH YOU
+• Everything you save is stored only in your browser. There is no account and no server of ours.
+• No analytics, tracking or advertising.
+• Formatting runs locally, in a WebAssembly engine built on Hayagriva.
+• To complete a record, Ibid asks public scholarly databases about the identifier or title you are working with. You can turn automatic lookups off in Settings.
+• Before deletes, merges and restores, a backup is kept that you can put back from Settings.
 
-CITATION STYLES
+Privacy policy: https://ibid.oriclabs.com/privacy
+Website: https://ibid.oriclabs.com
+Source code: https://github.com/oriclabs/ibid
+[end of description]
 
-74 styles bundled offline, including APA, MLA, Chicago, Harvard, and IEEE. 2,600+ additional styles from the official CSL repository can be downloaded on demand. Once downloaded, they work offline.
+Categories (by hand): Search Tools, Web Development (as now; AMO has no research category)
+Tags: scholar, privacy
+Homepage: https://ibid.oriclabs.com
+Support email: ibid@oriclabs.com
+Support site: https://github.com/oriclabs/ibid/issues
+License: MIT
+Privacy policy: paste the text of https://ibid.oriclabs.com/privacy, or link it
 
-FEATURES
+Screenshots: tests/e2e/screenshots/ (light mode)
 
-Citation & Formatting
-  - Accurate bibliography and in-text citations
-  - Parenthetical and narrative in-text toggle
-  - Smart metadata extraction from multiple web standards (structured data, meta tags, and page content)
-  - PDF metadata extraction via Rust/WASM — reads embedded text, document properties, and identifier patterns
-  - Editable fields — review and correct any auto-detected data before saving
-  - Auto-enhance — paste a DOI, ISBN, or other identifier to fill all fields from public academic APIs
-  - Multi-source resolver with automatic fallback for reliable results
-  - Title-based search fallback when no identifier is found
 
-Library Management
-  - Organize citations into projects
-  - Star, tag, and search your references
-  - Inline citation preview with per-entry style selection
-  - Duplicate detection
-  - Add entries manually with a built-in form
-  - Sidebar stays open while you research
+DATA COLLECTION DECLARATION (manifest, decided 21 December 2026)
+-----------------------------------------------------------------
 
-Import & Export
-  - Import and export in common academic formats (BibTeX, RIS, CSL-JSON, and more)
-  - Filter exports by project, type, or starred status
+browser_specific_settings.gecko.data_collection_permissions stays required: ["none"] for 0.2.0,
+as in 0.1.0, which AMO approved with the same lookups. Adding a required data type in an update
+can make Firefox ask existing users to agree again before they get it. Later: declare
+websiteContent and browsingActivity as optional, and ask the first time a lookup would send a
+page title or address.
 
-Additional
-  - Dark mode
-  - Keyboard shortcuts (Ctrl+Shift+C to cite)
-  - Context menu integration
-  - Session persistence — reopen the popup without losing your work
 
-PRIVACY
+NOTES TO REVIEWER (version notes field)
+---------------------------------------
 
-  - All citation processing happens locally in your browser
-  - No telemetry, analytics, or tracking
-  - No data collection — your library stays on your device
-  - Network requests only for identifier lookups and optional style downloads
-  - Minimal required permissions — no broad host access
-  - Optional scholarly API access is included in optional_permissions and prompted when needed
-  - Full privacy policy: https://ibid.tools/privacy
+To test: open a journal article (for example https://doi.org/10.1038/171737a0) and click the
+Ibid icon. The details appear in the popup; choose a style and press Copy, or Add to save. The
+library opens in the sidebar (Alt+Shift+L).
 
-TECHNICAL DETAILS
+Source code: attached to this version as ibid-0.2.0-source.zip (the release workflow uploads
+it). The WebAssembly engine is compiled from crates/ibid-core with wasm-pack; the build steps
+are in README.md ("npm run package" builds every store package).
 
-Ibid uses a Rust/WebAssembly citation engine powered by Hayagriva (the CSL processor from the Typst project) for accurate rendering of all 2,600+ official CSL styles. An embedded English locale ensures correct terms ("et al.," month names, ordinals). The WASM engine also handles BibTeX and RIS parsing for fast import and export.
+Permissions:
+- activeTab, scripting: read the current page's details when the user clicks the icon, a context menu item or the shortcut
+- storage: the library, settings and five automatic backups, on the device only
+- contextMenus: "Cite this page", "Cite linked page", "Look up selected DOI/ISBN", "Import DOIs from selection"
+- Content script on all pages: Firefox has no on-demand injection for every case Ibid needs, so the reader is loaded with each page. It stays idle and sends nothing until the user opens Ibid on that page.
+- Optional hosts (arxiv.org, export.arxiv.org, api.semanticscholar.org, en.wikipedia.org, doi.org): requested only when a citation needs one; Ibid works without them
 
-FIREFOX-SPECIFIC NOTES
-
-  - Uses Manifest V3 with background scripts (not service workers)
-  - Library panel uses Firefox's sidebar_action API (equivalent to Chrome's sidePanel)
-  - Keyboard shortcut: Ctrl+Shift+S opens the sidebar
-  - Optional permissions for scholarly APIs (arxiv.org, doi.org, etc.) are listed in optional_permissions — Firefox prompts the user when these are first requested
-  - Minimum Firefox version: 109 (MV3 support)
-  - Addon ID: ibid@ibid.tools
-
-For questions, feedback, or bug reports:
-  Website: https://ibid.tools
-  GitHub: https://github.com/oriclabs/ibid
-  Support: support@ibid.tools
-  Privacy Policy: https://ibid.tools/privacy
-
----
-
-NOTES FOR AMO REVIEW
-
-Required permissions justification:
-  - activeTab: Extract metadata from the current page when the user clicks the extension icon.
-  - scripting: Inject the metadata extractor content script into the active tab on demand.
-  - storage: Save the user's citation library, projects, and preferences locally.
-  - contextMenus: Add citation options to the right-click menu.
-
-Optional permissions (host patterns):
-  - arxiv.org: Fetch paper metadata from arXiv abstract pages for complete author information.
-  - api.semanticscholar.org: Fallback metadata for academic papers.
-  - en.wikipedia.org: URL-based citation resolution via Citoid service.
-  - doi.org: Follow DOI links to publisher pages for metadata extraction.
-
-These are in optional_permissions and are only requested at runtime when the user's citation requires them. If denied, the extension falls back to APIs that work without extra permissions.
-
-Content Security Policy includes wasm-unsafe-eval for the Rust/WASM citation engine. No arbitrary code execution.
-
-Data collection permissions (per https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/browser_specific_settings):
-  required: ["none"] — Ibid does not collect any user data. All citation processing happens locally. Network requests are made only for identifier lookups (DOI, ISBN) and optional style downloads.
-
-Source code is available at: https://github.com/oriclabs/ibid
+Network: only lookups of the identifier, title or (with Wikipedia access) address of the page
+being cited, to public scholarly services listed in the privacy policy, to complete the
+citation the user is making. No analytics, no remote code, nothing in the background. The
+content security policy adds only 'wasm-unsafe-eval', for the bundled WebAssembly engine.

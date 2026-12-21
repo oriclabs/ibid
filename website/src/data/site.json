@@ -1,0 +1,10 @@
+{
+  "version": "0.2.0",
+  "repo": "https://github.com/oriclabs/ibid",
+  "stores": [
+    { "browser": "Chrome", "store": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/ldfpipkkpgknnfidnnflpdcdkjbjlbch" },
+    { "browser": "Edge", "store": "Microsoft Edge Add-ons", "url": "https://microsoftedge.microsoft.com/addons/detail/ibid-%E2%80%94-citation-manager/hiocfefpndjnicfcchahjdighckanhmj" },
+    { "browser": "Firefox", "store": "Firefox Add-ons", "url": "https://addons.mozilla.org/en-US/firefox/addon/ibid-citation-manager/" },
+    { "browser": "Brave", "store": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/ldfpipkkpgknnfidnnflpdcdkjbjlbch" }
+  ]
+}

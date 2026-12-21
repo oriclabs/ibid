@@ -28,8 +28,12 @@ if (firefoxManifest.background?.service_worker) {
 }
 
 // 2. Host permissions for Firefox
-// Firefox MV3 background scripts need host_permissions for cross-origin fetch
-// (unlike Chrome where service worker fetch bypasses CORS for sites with CORS headers).
+// A Firefox background script can read a cross-origin response when the server allows it
+// (Access-Control-Allow-Origin) or when the host is in host_permissions; Chrome's service
+// worker needs the server to allow it. These hosts are listed so Firefox can read them either
+// way; NCBI's citation exporter (api.ncbi) sends no CORS header, so only Firefox can use it.
+// NCBI E-utilities (eutils.ncbi) does send one and needs no entry. Adding a required host here
+// makes Firefox hold the update until each user approves it, so don't add hosts lightly.
 // Essential API hosts go in host_permissions (required), scholarly ones in optional_permissions.
 firefoxManifest.host_permissions = [
   'https://api.crossref.org/*',
@@ -59,9 +63,11 @@ if (firefoxManifest.side_panel) {
   delete firefoxManifest.side_panel;
 }
 
-// 4. Remove Chrome-only permissions
+// 4. Remove Chrome-only permissions. unlimitedStorage stays off on Firefox: a release that adds
+// a permission is held back until each user approves it, and Firefox's storage.local has no
+// quota for it to lift.
 firefoxManifest.permissions = (firefoxManifest.permissions || []).filter(
-  p => !['sidePanel'].includes(p)
+  p => !['sidePanel', 'unlimitedStorage'].includes(p)
 );
 
 // 4b. Firefox: declare content scripts in manifest (programmatic injection unreliable)
@@ -77,10 +83,12 @@ firefoxManifest.content_scripts = [
 firefoxManifest.browser_specific_settings = {
   gecko: {
     id: 'ibid@ibid.tools',
-    strict_min_version: '109.0', // MV3 support in Firefox
+    // 115 is the oldest Firefox ESR, the oldest version this is tested on. Users on older
+    // versions keep the version they have (and their library); they just don't update.
+    strict_min_version: '115.0',
     data_collection_permissions: {
       required: ['none'],
-      description: 'Ibid does not collect any user data. All citation processing happens locally. Network requests are made only for identifier lookups (DOI, ISBN) and optional style downloads.',
+      description: "Nothing is ever sent to Ibid's developer: there are no servers, accounts or analytics, your library stays in your browser and citations are formatted there. To look up a source you cite, Ibid sends only its identifier (DOI, ISBN, PMID or arXiv ID), title or address to public scholarly services; downloading a style sends its file name. Details: https://ibid.oriclabs.com/privacy",
     },
   },
 };
@@ -91,11 +99,13 @@ firefoxManifest.browser_specific_settings = {
 // 7. web_accessible_resources — Firefox MV3 uses same format as Chrome
 // (no changes needed)
 
-// 8. Commands — _execute_side_panel → _execute_sidebar_action
-if (firefoxManifest.commands?.['_execute_side_panel']) {
-  firefoxManifest.commands['_execute_sidebar_action'] =
-    firefoxManifest.commands['_execute_side_panel'];
-  delete firefoxManifest.commands['_execute_side_panel'];
+// 8. Commands — the side panel command becomes Firefox's built-in _execute_sidebar_action,
+// which opens the sidebar itself
+for (const name of ['open-side-panel', '_execute_side_panel']) {
+  if (firefoxManifest.commands?.[name]) {
+    firefoxManifest.commands['_execute_sidebar_action'] = firefoxManifest.commands[name];
+    delete firefoxManifest.commands[name];
+  }
 }
 
 // Output

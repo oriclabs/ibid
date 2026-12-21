@@ -5,16 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ibid — Settings</title>
   <link rel="stylesheet" href="../styles/ibid.css">
+  <script src="../shared/theme.js"></script>
 </head>
 <body class="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 font-sans">
 
-  <div class="max-w-2xl mx-auto py-8 px-6">
+  <main class="max-w-2xl mx-auto py-8 px-6">
     <!-- Header -->
     <div class="flex items-center gap-3 mb-8">
       <img src="../icons/icon-128.png" alt="Ibid" class="w-10 h-10 rounded-lg">
       <div>
         <h1 class="text-xl font-bold text-saffron-700 dark:text-saffron-400">Ibid Settings</h1>
-        <p id="version" class="text-xs text-zinc-400">Citation Manager</p>
+        <p id="version" class="text-xs text-zinc-500 dark:text-zinc-400">Citation Manager</p>
       </div>
     </div>
 
@@ -26,7 +27,7 @@
         <h2 class="text-sm font-semibold mb-3">Citation Defaults</h2>
         <div class="space-y-3">
           <div>
-            <label class="block text-xs text-zinc-500 mb-1">Default Citation Style</label>
+            <label for="opt-style" class="block text-xs text-zinc-500 dark:text-zinc-400 mb-1">Default Citation Style</label>
             <select id="opt-style" class="w-full px-3 py-2 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-sm">
               <option value="apa7">APA 7th Edition</option>
               <option value="mla9">MLA 9th Edition</option>
@@ -35,10 +36,17 @@
               <option value="ieee">IEEE</option>
               <option value="vancouver">Vancouver</option>
             </select>
-            <a href="style-editor.html" target="_blank" class="inline-block mt-2 text-xs text-saffron-600 dark:text-saffron-400 hover:text-saffron-800 font-medium">Create custom style &rarr;</a>
           </div>
           <div>
-            <label class="block text-xs text-zinc-500 mb-1">Default Locale</label>
+            <label for="opt-theme" class="block text-xs text-zinc-500 dark:text-zinc-400 mb-1">Theme</label>
+            <select id="opt-theme" class="w-full px-3 py-2 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-sm">
+              <option value="system">Same as my computer</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </div>
+          <div class="hidden">
+            <label for="opt-locale" class="block text-xs text-zinc-500 dark:text-zinc-400 mb-1">Default Locale</label>
             <select id="opt-locale" class="w-full px-3 py-2 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-sm">
               <option value="en-US">English (US)</option>
               <option value="en-GB">English (UK)</option>
@@ -53,17 +61,13 @@
         </div>
       </section>
 
-      <!-- UI Preferences -->
-      <section class="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-5">
+      <!-- UI Preferences (hidden: neither setting is implemented yet) -->
+      <section class="hidden bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-5">
         <h2 class="text-sm font-semibold mb-3">Interface</h2>
         <div class="space-y-3">
           <label class="flex items-center justify-between">
-            <span class="text-sm">Show floating cite button on pages</span>
-            <input type="checkbox" id="opt-float" class="rounded text-saffron-500 focus:ring-saffron-500">
-          </label>
-          <label class="flex items-center justify-between">
             <span class="text-sm">Auto-add citation to last project</span>
-            <input type="checkbox" id="opt-autoadd" class="rounded text-saffron-500 focus:ring-saffron-500">
+            <input type="checkbox" id="opt-autoadd" class="rounded text-saffron-700 dark:text-saffron-400 focus:ring-saffron-500">
           </label>
         </div>
       </section>
@@ -78,27 +82,27 @@
           <div class="grid grid-cols-3 gap-2">
             <button class="sync-provider px-3 py-3 rounded-lg border border-zinc-200 dark:border-zinc-700 text-center hover:border-saffron-400 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 transition-colors" data-provider="gdrive" disabled>
               <p class="text-xs font-medium">Google Drive</p>
-              <p class="text-[9px] text-zinc-400 mt-0.5">Coming soon</p>
+              <p class="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">Coming soon</p>
             </button>
             <button class="sync-provider px-3 py-3 rounded-lg border border-zinc-200 dark:border-zinc-700 text-center hover:border-saffron-400 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 transition-colors" data-provider="dropbox" disabled>
               <p class="text-xs font-medium">Dropbox</p>
-              <p class="text-[9px] text-zinc-400 mt-0.5">Coming soon</p>
+              <p class="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">Coming soon</p>
             </button>
             <button class="sync-provider px-3 py-3 rounded-lg border border-zinc-200 dark:border-zinc-700 text-center hover:border-saffron-400 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 transition-colors" data-provider="onedrive" disabled>
               <p class="text-xs font-medium">OneDrive</p>
-              <p class="text-[9px] text-zinc-400 mt-0.5">Coming soon</p>
+              <p class="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">Coming soon</p>
             </button>
             <button class="sync-provider px-3 py-3 rounded-lg border border-zinc-200 dark:border-zinc-700 text-center hover:border-saffron-400 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 transition-colors" data-provider="webdav" disabled>
               <p class="text-xs font-medium">WebDAV</p>
-              <p class="text-[9px] text-zinc-400 mt-0.5">Coming soon</p>
+              <p class="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">Coming soon</p>
             </button>
             <button class="sync-provider px-3 py-3 rounded-lg border border-zinc-200 dark:border-zinc-700 text-center hover:border-saffron-400 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 transition-colors" data-provider="ftp" disabled>
               <p class="text-xs font-medium">FTP/SFTP</p>
-              <p class="text-[9px] text-zinc-400 mt-0.5">Coming soon</p>
+              <p class="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">Coming soon</p>
             </button>
             <button class="sync-provider px-3 py-3 rounded-lg border border-zinc-200 dark:border-zinc-700 text-center hover:border-saffron-400 hover:bg-saffron-50 dark:hover:bg-saffron-900/10 transition-colors" data-provider="s3" disabled>
               <p class="text-xs font-medium">S3</p>
-              <p class="text-[9px] text-zinc-400 mt-0.5">Coming soon</p>
+              <p class="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">Coming soon</p>
             </button>
           </div>
 
@@ -106,7 +110,7 @@
           <div id="sync-settings" class="hidden space-y-2 pt-2 border-t border-zinc-100 dark:border-zinc-800">
             <div class="flex items-center justify-between">
               <span class="text-xs">Sync interval</span>
-              <select id="sync-interval" class="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-xs">
+              <select id="sync-interval" aria-label="Sync interval" class="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-xs">
                 <option value="5">Every 5 min</option>
                 <option value="15" selected>Every 15 min</option>
                 <option value="30">Every 30 min</option>
@@ -116,31 +120,54 @@
             </div>
             <div class="flex items-center justify-between">
               <span class="text-xs">Conflict resolution</span>
-              <select id="sync-conflict" class="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-xs">
+              <select id="sync-conflict" aria-label="When both copies changed" class="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-xs">
                 <option value="local">Local wins</option>
                 <option value="remote">Remote wins</option>
                 <option value="ask" selected>Ask me</option>
               </select>
             </div>
             <div class="flex gap-2">
-              <button id="btn-sync-now" class="px-3 py-1.5 rounded bg-saffron-500 text-white text-xs font-medium hover:bg-saffron-600 transition-colors">Sync Now</button>
-              <button id="btn-disconnect" class="px-3 py-1.5 rounded border border-red-200 text-red-600 text-xs hover:bg-red-50 transition-colors">Disconnect</button>
+              <button id="btn-sync-now" class="px-3 py-1.5 rounded bg-saffron-500 text-zinc-900 text-xs font-medium hover:bg-saffron-600 transition-colors">Sync Now</button>
+              <button id="btn-disconnect" class="px-3 py-1.5 rounded border border-red-200 text-red-600 dark:text-red-400 text-xs hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">Disconnect</button>
             </div>
           </div>
 
-          <p class="text-[10px] text-zinc-400">Cloud sync requires the <code class="bg-zinc-100 dark:bg-zinc-800 px-1 rounded">identity</code> permission, which will be requested when you connect a provider.</p>
+          <p class="text-[11px] text-zinc-500 dark:text-zinc-400">Cloud sync requires the <code class="bg-zinc-100 dark:bg-zinc-800 px-1 rounded text-zinc-700 dark:text-zinc-300">identity</code> permission, which will be requested when you connect a provider.</p>
         </div>
+      </section>
+
+      <!-- Keyboard shortcuts -->
+      <section class="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-5">
+        <h2 class="text-sm font-semibold mb-3">Keyboard shortcuts</h2>
+        <dl class="text-sm space-y-1.5">
+          <div class="flex items-center justify-between gap-4"><dt>Cite this page</dt><dd><kbd data-shortcut="cite-page" class="px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-600 bg-zinc-50 dark:bg-zinc-800 text-xs">Alt+Shift+C</kbd></dd></div>
+          <div class="flex items-center justify-between gap-4"><dt>Open the library</dt><dd><kbd data-shortcut="open-side-panel" class="px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-600 bg-zinc-50 dark:bg-zinc-800 text-xs">Alt+Shift+L</kbd></dd></div>
+        </dl>
+        <button id="btn-shortcuts" class="mt-3 px-3 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors dark:bg-zinc-800">Change shortcuts</button>
+        <p id="shortcuts-hint" class="hidden mt-2 text-xs text-zinc-500 dark:text-zinc-400"></p>
+      </section>
+
+      <!-- Automatic lookups -->
+      <section class="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-5">
+        <h2 class="text-sm font-semibold mb-1">Lookups</h2>
+        <label class="flex items-start justify-between gap-4">
+          <span>
+            <span class="block text-sm">Look up details automatically</span>
+            <span class="block text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">When you open Ibid on a page, it looks up the page's DOI, ISBN or PMID, or searches OpenAlex by the page's title when there's no identifier. Turn this off and opening Ibid sends nothing; lookups you ask for (Enhance, the right-click items, the address bar) still work.</span>
+          </span>
+          <input type="checkbox" id="opt-autolookup" class="mt-1 rounded text-saffron-700 dark:text-saffron-400 focus:ring-saffron-500">
+        </label>
       </section>
 
       <!-- Scholarly API Access -->
       <section class="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-5">
         <h2 class="text-sm font-semibold mb-1">Scholarly API Access</h2>
-        <p class="text-xs text-zinc-500 dark:text-zinc-400 mb-3">Allow Ibid to fetch metadata from arXiv, DOI.org, Semantic Scholar, and Wikipedia's citation service for better accuracy. No data is collected — all requests go directly to public APIs.</p>
+        <p class="text-xs text-zinc-500 dark:text-zinc-400 mb-3">Lets Ibid look up details from arXiv, doi.org, Semantic Scholar and Wikipedia's citation service. When it's on, the address of a page you cite can be sent to Wikipedia's service (without tracking parameters), and DOI links are followed to the publisher's page. Requests go straight from your browser to these services.</p>
         <div class="flex items-center gap-3">
           <button id="btn-grant-api" class="px-4 py-2 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-saffron-100 dark:hover:bg-saffron-900/30 text-sm font-medium text-zinc-700 dark:text-zinc-300 hover:text-saffron-700 border border-zinc-200 dark:border-zinc-700 transition-colors">
-            Grant API access
+            Allow access
           </button>
-          <span id="api-status" class="text-xs text-zinc-400"></span>
+          <span id="api-status" class="text-xs text-zinc-500 dark:text-zinc-400"></span>
         </div>
       </section>
 
@@ -148,55 +175,70 @@
       <section class="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-5">
         <h2 class="text-sm font-semibold mb-3">Data Management</h2>
         <div class="flex gap-2">
-          <button id="btn-backup" class="px-3 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">Backup Library</button>
-          <button id="btn-restore" class="px-3 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">Restore</button>
-          <button id="btn-clear" class="px-3 py-1.5 rounded border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 text-sm hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">Clear All Data</button>
+          <button id="btn-backup" class="px-3 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors dark:bg-zinc-800">Backup Library</button>
+          <button id="btn-restore" class="px-3 py-1.5 rounded border border-zinc-200 dark:border-zinc-700 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors dark:bg-zinc-800">Restore</button>
+        </div>
+        <div class="mt-4">
+          <h3 class="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Automatic backups</h3>
+          <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">Before a change to many citations (deleting several, merging duplicates, deleting a project, restoring a backup), Ibid keeps a copy of your library on this device. The last 5 are kept.</p>
+          <ul id="snapshot-list" class="mt-2 space-y-1.5"></ul>
+        </div>
+        <div class="mt-5 pt-4 border-t border-red-200 dark:border-red-900/60">
+          <h3 class="text-xs font-semibold text-red-700 dark:text-red-400">Danger zone</h3>
+          <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 mb-2">Clearing deletes your citations, projects, tags and settings, after keeping a copy under Automatic backups. To leave nothing on this device, delete the backups too.</p>
+          <div class="flex flex-wrap gap-2">
+            <button id="btn-clear" class="px-3 py-1.5 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 text-sm hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">Clear All Data</button>
+            <button id="btn-delete-snapshots" class="px-3 py-1.5 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 text-sm hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">Delete backups</button>
+          </div>
         </div>
       </section>
 
       <!-- About + Engine Status -->
       <section class="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-5">
         <h2 class="text-sm font-semibold mb-3">About Ibid</h2>
-        <p class="text-xs text-zinc-400 mb-3">Privacy-first citation manager. No telemetry. No ads. No bandwidth abuse.</p>
+        <p class="text-xs text-zinc-500 dark:text-zinc-400 mb-3">Privacy-first citation manager. No telemetry. No ads. No bandwidth abuse.</p>
 
         <!-- Engine status -->
         <div class="space-y-2 mb-3">
           <div class="flex items-center justify-between text-xs">
-            <span class="text-zinc-500">Version</span>
+            <span class="text-zinc-500 dark:text-zinc-400">Version</span>
             <span id="about-version" class="font-mono text-zinc-600 dark:text-zinc-400">...</span>
           </div>
           <div class="flex items-center justify-between text-xs">
-            <span class="text-zinc-500">Citation Engine</span>
+            <span class="text-zinc-500 dark:text-zinc-400">Citation Engine</span>
             <span id="about-engine" class="flex items-center gap-1.5">
               <span id="about-engine-dot" class="w-2 h-2 rounded-full bg-zinc-300"></span>
-              <span id="about-engine-text" class="text-zinc-400">Checking...</span>
+              <span id="about-engine-text" class="text-zinc-500 dark:text-zinc-400">Checking...</span>
             </span>
           </div>
           <div class="flex items-center justify-between text-xs">
-            <span class="text-zinc-500">Formatter</span>
-            <span class="text-zinc-600 dark:text-zinc-400">JavaScript (6 style families)</span>
+            <span class="text-zinc-500 dark:text-zinc-400">Formatter</span>
+            <span class="text-zinc-600 dark:text-zinc-400">CSL engine (Rust/WASM)</span>
           </div>
           <div class="flex items-center justify-between text-xs">
-            <span class="text-zinc-500">Import/Export</span>
+            <span class="text-zinc-500 dark:text-zinc-400">Import/Export</span>
             <span id="about-parsers" class="text-zinc-600 dark:text-zinc-400">Checking...</span>
           </div>
           <div class="flex items-center justify-between text-xs">
-            <span class="text-zinc-500">Styles Bundled</span>
-            <span class="text-zinc-600 dark:text-zinc-400">74 offline</span>
+            <span class="text-zinc-500 dark:text-zinc-400">Styles Bundled</span>
+            <span class="text-zinc-600 dark:text-zinc-400">68 offline</span>
           </div>
           <div class="flex items-center justify-between text-xs">
-            <span class="text-zinc-500">Storage</span>
+            <span class="text-zinc-500 dark:text-zinc-400">Storage</span>
             <span id="about-storage" class="text-zinc-600 dark:text-zinc-400">Calculating...</span>
           </div>
         </div>
 
-        <a href="../help/help.html" target="_blank" class="inline-block text-xs text-saffron-600 dark:text-saffron-400 hover:text-saffron-800 font-medium">View Help &amp; Documentation &rarr;</a>
+        <a href="../help/help.html" target="_blank" class="inline-block text-xs text-saffron-700 dark:text-saffron-400 hover:text-saffron-800 font-medium">View Help &amp; Documentation &rarr;</a>
       </section>
 
     </div>
-  </div>
+  </main>
 
+  <script src="../shared/item-utils.js"></script>
   <script src="../shared/dialog.js"></script>
+  <script src="../shared/citation-formatter.js"></script>
+  <script src="../shared/shortcuts.js"></script>
   <script src="options.js" type="module"></script>
 </body>
 </html>

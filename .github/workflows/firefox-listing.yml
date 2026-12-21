@@ -1,0 +1,45 @@
+name: Update Firefox listing
+
+# Sends the listing text in browser/dist/firefox/storelisting.txt to Firefox Add-ons: summary,
+# description, homepage, support email, support site and tags. Only fields that differ from
+# the live listing are changed; name, categories and screenshots are left alone.
+#
+# The Publish workflow does this after each Firefox upload. Run this to change the listing
+# without a new version: Actions > Update Firefox listing > Run workflow, or
+#   gh workflow run firefox-listing.yml --ref main
+# Only main sends it. On any other branch it shows what would change and sends nothing.
+#
+# Needs the secrets AMO_JWT_ISSUER and AMO_JWT_SECRET (the same as the Firefox upload).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firefox-listing
+  cancel-in-progress: false
+
+jobs:
+  listing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      # The store rules (keyword repetition, summary length) for every listing
+      - run: node scripts/check-listing.mjs
+
+      - name: Show what would change
+        if: github.ref != 'refs/heads/main'
+        run: node scripts/update-amo-listing.mjs --dry-run
+
+      - name: Update the listing
+        if: github.ref == 'refs/heads/main'
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: node scripts/update-amo-listing.mjs

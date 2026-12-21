@@ -40,23 +40,7 @@ function formatAuthorsForInput(authors) {
     .join('; ');
 }
 
-function normalizeTitle(t) {
-  return t.toLowerCase().replace(/[^a-z0-9]/g, '').trim();
-}
-
-function findDuplicate(newItem, existing) {
-  for (const ex of existing) {
-    if (newItem.DOI && ex.DOI && newItem.DOI.toLowerCase() === ex.DOI.toLowerCase()) return ex;
-    if (newItem.ISBN && ex.ISBN && newItem.ISBN.replace(/[-\s]/g, '') === ex.ISBN.replace(/[-\s]/g, '')) return ex;
-    if (newItem.URL && ex.URL && newItem.URL === ex.URL && !newItem.URL.match(/^https?:\/\/(www\.)?(google|bing|yahoo)\./)) return ex;
-    if (newItem.title && ex.title) {
-      const a = normalizeTitle(newItem.title);
-      const b = normalizeTitle(ex.title);
-      if (a.length > 10 && b.length > 10 && a === b) return ex;
-    }
-  }
-  return null;
-}
+const { findDuplicate, normalizeTitle } = require('../../browser/chrome/shared/item-utils.js');
 
 // =============================================================================
 // Author input parsing

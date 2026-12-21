@@ -35,6 +35,7 @@ document.getElementById('toc-toggle').addEventListener('click', () => {
   sidebar.classList.toggle('border-r');
   sidebar.classList.toggle('border-zinc-200');
   sidebar.classList.toggle('shadow-lg');
+  document.getElementById('toc-toggle').setAttribute('aria-expanded', String(!sidebar.classList.contains('hidden')));
 });
 
 // Browser detection — show/hide Chrome/Firefox-specific content

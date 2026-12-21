@@ -26,7 +26,9 @@ pub fn default_column_map() -> ColumnMap {
         m.insert(h.to_string(), "issued".to_string());
     }
     // Journal/container
-    for h in &["journal", "Journal", "Source", "source", "Source Title", "Publication", "Container"] {
+    // "container-title" is what serialize_csv writes
+    for h in &["journal", "Journal", "Source", "source", "Source Title", "Publication", "Container",
+               "container-title", "Container Title", "Container-Title", "Journal Title", "Publication Title"] {
         m.insert(h.to_string(), "container-title".to_string());
     }
     // Volume
@@ -85,18 +87,18 @@ pub fn default_column_map() -> ColumnMap {
 pub fn parse_csv(input: &str, delimiter: char, column_map: &ColumnMap) -> ParseResult {
     let mut result = ParseResult { entries: Vec::new(), errors: Vec::new() };
 
-    let mut lines = input.lines();
+    // Records, not lines: a quoted cell (an abstract, say) can hold line breaks
+    let mut records = parse_csv_records(input, delimiter).into_iter();
 
     // Parse header row
-    let header_line = match lines.next() {
+    let headers: Vec<String> = match records.next() {
         Some(h) => h,
         None => { result.errors.push("Empty CSV".to_string()); return result; }
     };
-    let headers: Vec<String> = parse_csv_row(header_line, delimiter);
 
     // Map header indices to CSL fields
     let field_indices: Vec<(usize, String)> = headers.iter().enumerate()
-        .filter_map(|(i, h)| column_map.get(h.trim()).map(|f| (i, f.clone())))
+        .filter_map(|(i, h)| column_map.get(h.trim().trim_start_matches('\u{FEFF}')).map(|f| (i, f.clone())))
         .collect();
 
     if field_indices.is_empty() {
@@ -109,20 +111,21 @@ pub fn parse_csv(input: &str, delimiter: char, column_map: &ColumnMap) -> ParseR
 
     // Parse data rows
     let mut row_num = 1;
-    for line in lines {
+    for values in records {
         row_num += 1;
-        let line = line.trim();
-        if line.is_empty() { continue; }
+        if values.iter().all(|v| v.trim().is_empty()) { continue; }
 
-        let values = parse_csv_row(line, delimiter);
         let mut item = CslItem {
             id: format!("csv-{}", row_num),
             ..Default::default()
         };
+        // Whether the row holds anything besides its type
+        let mut has_data = false;
 
         for (idx, field) in &field_indices {
-            let val = values.get(*idx).map(|s| s.trim()).unwrap_or("");
+            let val = values.get(*idx).map(|s| unprotect_cell(s.trim())).unwrap_or("");
             if val.is_empty() { continue; }
+            if field != "type" { has_data = true; }
 
             match field.as_str() {
                 "title" => item.title = Some(val.to_string()),
@@ -130,22 +133,7 @@ pub fn parse_csv(input: &str, delimiter: char, column_map: &ColumnMap) -> ParseR
                     // Parse "Last, First; Last, First" or "Last, First and Last, First"
                     let authors: Vec<Name> = val.split(|c| c == ';' || (c == '&'))
                         .flat_map(|s| s.split(" and "))
-                        .map(|n| {
-                            let n = n.trim();
-                            if n.contains(',') {
-                                let (f, g) = n.split_once(',').unwrap();
-                                Name { family: Some(f.trim().to_string()), given: Some(g.trim().to_string()), ..Default::default() }
-                            } else {
-                                let parts: Vec<&str> = n.split_whitespace().collect();
-                                if parts.len() == 1 { Name { literal: Some(parts[0].to_string()), ..Default::default() } }
-                                else {
-                                    let family = parts.last().unwrap().to_string();
-                                    let given = parts[..parts.len()-1].join(" ");
-                                    Name { family: Some(family), given: Some(given), ..Default::default() }
-                                }
-                            }
-                        })
-                        .filter(|n| n.family.is_some() || n.literal.is_some())
+                        .filter_map(parse_csv_name)
                         .collect();
                     if !authors.is_empty() { item.author = Some(authors); }
                 }
@@ -174,24 +162,13 @@ pub fn parse_csv(input: &str, delimiter: char, column_map: &ColumnMap) -> ParseR
                 "abstract" => item.abstract_ = Some(val.to_string()),
                 "keyword" => item.keyword = Some(val.to_string()),
                 "language" => item.language = Some(val.to_string()),
-                "type" => {
-                    item.item_type = match val.to_lowercase().as_str() {
-                        "journal article" | "article" => ItemType::ArticleJournal,
-                        "book" => ItemType::Book,
-                        "chapter" | "book section" => ItemType::Chapter,
-                        "conference" | "conference paper" => ItemType::PaperConference,
-                        "thesis" | "dissertation" => ItemType::Thesis,
-                        "report" => ItemType::Report,
-                        "webpage" | "web page" => ItemType::Webpage,
-                        _ => ItemType::Document,
-                    };
-                }
+                "type" => item.item_type = parse_item_type(val),
                 _ => {}
             }
         }
 
-        // Only add if it has at least a title
-        if item.title.is_some() {
+        // Keep any row with data: a row without a title can still have an author, DOI or URL
+        if has_data {
             result.entries.push(item);
         }
     }
@@ -199,35 +176,97 @@ pub fn parse_csv(input: &str, delimiter: char, column_map: &ColumnMap) -> ParseR
     result
 }
 
-/// Parse a single CSV row handling quoted fields
-fn parse_csv_row(line: &str, delimiter: char) -> Vec<String> {
+/// A type label ("Journal Article") or a CSL type name ("article-journal", what serialize_csv writes)
+fn parse_item_type(val: &str) -> ItemType {
+    let lower = val.trim().to_lowercase();
+    match lower.as_str() {
+        "journal article" | "article" => ItemType::ArticleJournal,
+        "book" => ItemType::Book,
+        "chapter" | "book section" => ItemType::Chapter,
+        "conference" | "conference paper" => ItemType::PaperConference,
+        "thesis" | "dissertation" => ItemType::Thesis,
+        "report" => ItemType::Report,
+        "webpage" | "web page" => ItemType::Webpage,
+        _ => serde_json::from_value(serde_json::Value::String(lower)).unwrap_or(ItemType::Document),
+    }
+}
+
+/// One author: "Last, First", "First Last" or a single word; None for an empty segment
+fn parse_csv_name(n: &str) -> Option<Name> {
+    let n = n.trim();
+    if let Some((f, g)) = n.split_once(',') {
+        let (f, g) = (f.trim(), g.trim());
+        if f.is_empty() {
+            return if g.is_empty() { None } else { Some(Name { literal: Some(g.to_string()), ..Default::default() }) };
+        }
+        return Some(Name {
+            family: Some(f.to_string()),
+            given: if g.is_empty() { None } else { Some(g.to_string()) },
+            ..Default::default()
+        });
+    }
+    let parts: Vec<&str> = n.split_whitespace().collect();
+    match parts.as_slice() {
+        [] => None,
+        [one] => Some(Name { literal: Some(one.to_string()), ..Default::default() }),
+        [given @ .., family] => Some(Name {
+            family: Some(family.to_string()),
+            given: Some(given.join(" ")),
+            ..Default::default()
+        }),
+    }
+}
+
+/// serialize_csv puts an apostrophe before a cell starting with = + - @ so spreadsheets
+/// don't run it as a formula; take it off again.
+fn unprotect_cell(s: &str) -> &str {
+    match s.strip_prefix('\'') {
+        Some(rest) if matches!(rest.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r')) => rest,
+        _ => s,
+    }
+}
+
+/// Split CSV text into records of fields. Quotes are honoured across line breaks, so a
+/// quoted cell can hold newlines; "" inside quotes is a literal quote. CRLF and LF both end
+/// a record.
+fn parse_csv_records(input: &str, delimiter: char) -> Vec<Vec<String>> {
+    let mut records = Vec::new();
     let mut fields = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
+    let mut chars = input.chars().peekable();
 
     while let Some(c) = chars.next() {
-        if c == '"' {
-            if in_quotes {
+        if in_quotes {
+            if c == '"' {
                 if chars.peek() == Some(&'"') {
-                    // Escaped quote
                     current.push('"');
                     chars.next();
                 } else {
                     in_quotes = false;
                 }
             } else {
-                in_quotes = true;
+                current.push(c);
             }
-        } else if c == delimiter && !in_quotes {
-            fields.push(current.clone());
-            current.clear();
+        } else if c == '"' {
+            in_quotes = true;
+        } else if c == delimiter {
+            fields.push(std::mem::take(&mut current));
+        } else if c == '\n' || c == '\r' {
+            if c == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            fields.push(std::mem::take(&mut current));
+            records.push(std::mem::take(&mut fields));
         } else {
             current.push(c);
         }
     }
-    fields.push(current);
-    fields
+    if !current.is_empty() || !fields.is_empty() {
+        fields.push(current);
+        records.push(fields);
+    }
+    records
 }
 
 #[cfg(test)]

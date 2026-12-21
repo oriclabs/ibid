@@ -1,7 +1,6 @@
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
-use crate::error::{IbidError, Result};
 use crate::types::{CslItem, DateVariable, ItemType, Name, StringOrNumber};
 
 #[derive(Debug, Clone)]
@@ -14,12 +13,15 @@ pub struct ParseResult {
 pub fn parse_endnote_xml(input: &str) -> ParseResult {
     let mut result = ParseResult { entries: Vec::new(), errors: Vec::new() };
     let mut reader = Reader::from_str(input);
-    reader.config_mut().trim_text(true);
+    // Not trimmed: a value split over several <style> runs keeps the spaces between them.
+    // Values are trimmed when they are used.
+    reader.config_mut().trim_text(false);
 
     let mut buf = Vec::new();
     let mut in_record = false;
     let mut current_item = CslItem::default();
-    let mut current_tag = String::new();
+    // The text of the field being read. EndNote wraps values in <style> runs
+    // (<title><style face="normal">A title</style></title>), so those don't reset it.
     let mut current_text = String::new();
     let mut authors: Vec<Name> = Vec::new();
     let mut entry_count = 0;
@@ -38,26 +40,40 @@ pub fn parse_endnote_xml(input: &str) -> ParseResult {
                     }
                     _ => {}
                 }
+                if tag != "style" {
+                    current_text.clear();
+                }
                 context.push(tag);
-                current_text.clear();
             }
             Ok(Event::Text(ref e)) => {
-                current_text = e.unescape().unwrap_or_default().to_string();
+                match e.unescape() {
+                    Ok(t) => current_text.push_str(&t),
+                    Err(_) => current_text.push_str(&String::from_utf8_lossy(e.as_ref())),
+                }
+            }
+            Ok(Event::CData(ref e)) => {
+                current_text.push_str(&String::from_utf8_lossy(e.as_ref()));
             }
             Ok(Event::End(ref e)) => {
                 let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                if tag == "style" {
+                    // The style run's text belongs to the enclosing field
+                    context.pop();
+                    buf.clear();
+                    continue;
+                }
+                let raw_text = std::mem::take(&mut current_text);
+                let current_text = raw_text.trim().to_string();
 
                 if in_record {
                     let parent = context.get(context.len().saturating_sub(2)).map(|s| s.as_str()).unwrap_or("");
                     match (tag.as_str(), parent) {
-                        ("style", _) => {
-                            // <style> inside various fields contains formatted text — use as value
-                        }
+                        (_, _) if current_text.is_empty() && tag != "record" => {}
                         ("title", "titles") => current_item.title = Some(current_text.clone()),
                         ("secondary-title", "titles") => current_item.container_title = Some(current_text.clone()),
                         ("author", "authors") | ("author", _) => {
-                            if !current_text.is_empty() {
-                                authors.push(parse_endnote_name(&current_text));
+                            if let Some(name) = parse_endnote_name(&current_text) {
+                                authors.push(name);
                             }
                         }
                         ("year", "dates") | ("year", _) => {
@@ -77,12 +93,13 @@ pub fn parse_endnote_xml(input: &str) -> ParseResult {
                         ("pages", _) => {
                             current_item.page = Some(current_text.replace("--", "\u{2013}").replace('-', "\u{2013}"));
                         }
-                        ("isbn", _) | ("issn", _) => {
-                            let val = current_text.trim().to_string();
-                            if val.contains("978") || val.contains("979") || val.len() > 10 {
-                                current_item.isbn = Some(val);
+                        ("issn", _) => current_item.issn = Some(current_text.clone()),
+                        ("isbn", _) => {
+                            // EndNote files ISSNs under <isbn> too
+                            if looks_like_issn(&current_text) {
+                                current_item.issn = Some(current_text.clone());
                             } else {
-                                current_item.issn = Some(val);
+                                current_item.isbn = Some(current_text.clone());
                             }
                         }
                         ("electronic-resource-num", _) => {
@@ -134,7 +151,6 @@ pub fn parse_endnote_xml(input: &str) -> ParseResult {
                 }
 
                 context.pop();
-                current_text.clear();
             }
             Ok(Event::Eof) => break,
             Err(e) => {
@@ -149,25 +165,41 @@ pub fn parse_endnote_xml(input: &str) -> ParseResult {
     result
 }
 
-fn parse_endnote_name(name: &str) -> Name {
+/// A name as EndNote writes it ("Smith, John" or "John Smith"); None when there is no name
+fn parse_endnote_name(name: &str) -> Option<Name> {
     let name = name.trim();
-    if name.contains(',') {
-        let (family, given) = name.split_once(',').unwrap();
-        Name {
-            family: Some(family.trim().to_string()),
-            given: Some(given.trim().to_string()),
+    if let Some((family, given)) = name.split_once(',') {
+        let (family, given) = (family.trim(), given.trim());
+        if family.is_empty() {
+            return if given.is_empty() { None } else { Some(Name { literal: Some(given.to_string()), ..Default::default() }) };
+        }
+        return Some(Name {
+            family: Some(family.to_string()),
+            given: if given.is_empty() { None } else { Some(given.to_string()) },
             ..Default::default()
-        }
-    } else {
-        let parts: Vec<&str> = name.split_whitespace().collect();
-        if parts.len() == 1 {
-            Name { literal: Some(parts[0].to_string()), ..Default::default() }
-        } else {
-            let family = parts.last().unwrap().to_string();
-            let given = parts[..parts.len()-1].join(" ");
-            Name { family: Some(family), given: Some(given), ..Default::default() }
-        }
+        });
     }
+    let parts: Vec<&str> = name.split_whitespace().collect();
+    match parts.as_slice() {
+        [] => None,
+        [one] => Some(Name { literal: Some(one.to_string()), ..Default::default() }),
+        [given @ .., family] => Some(Name {
+            family: Some(family.to_string()),
+            given: Some(given.join(" ")),
+            ..Default::default()
+        }),
+    }
+}
+
+/// "0028-0836", "0028-0836 (Print)", "1476468X": eight characters, the last a digit or X
+fn looks_like_issn(value: &str) -> bool {
+    let first = value.split(|c: char| c.is_whitespace() || c == ';' || c == ',').next().unwrap_or("");
+    let compact: Vec<char> = first.chars().filter(|&c| c != '-').collect();
+    let hyphen_ok = !first.contains('-') || (first.len() == 9 && first.as_bytes().get(4) == Some(&b'-'));
+    hyphen_ok
+        && compact.len() == 8
+        && compact[..7].iter().all(|c| c.is_ascii_digit())
+        && (compact[7].is_ascii_digit() || compact[7] == 'X' || compact[7] == 'x')
 }
 
 fn map_endnote_type(name: &str) -> ItemType {

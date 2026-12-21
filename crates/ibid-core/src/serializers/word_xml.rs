@@ -17,10 +17,16 @@ pub fn serialize_word_xml(items: &[CslItem]) -> String {
             xml.push_str(&format!("    <b:Title>{}</b:Title>\n", xml_escape(title)));
         }
 
-        // Authors
-        if let Some(ref authors) = item.author {
+        // Authors: only people with a name, and no <b:Author> block at all when there are none
+        let people: Vec<&crate::types::Name> = item
+            .author
+            .iter()
+            .flatten()
+            .filter(|a| [&a.family, &a.given, &a.literal].iter().any(|f| f.as_deref().is_some_and(|v| !v.trim().is_empty())))
+            .collect();
+        if !people.is_empty() {
             xml.push_str("    <b:Author>\n      <b:Author>\n        <b:NameList>\n");
-            for a in authors {
+            for a in people {
                 xml.push_str("          <b:Person>\n");
                 if let Some(ref family) = a.family {
                     xml.push_str(&format!("            <b:Last>{}</b:Last>\n", xml_escape(family)));
@@ -54,10 +60,11 @@ pub fn serialize_word_xml(items: &[CslItem]) -> String {
         }
 
         if let Some(ref ct) = item.container_title {
-            xml.push_str(&format!("    <b:JournalName>{}</b:JournalName>\n", xml_escape(ct)));
+            let tag = container_tag(&item.item_type);
+            xml.push_str(&format!("    <b:{tag}>{}</b:{tag}>\n", xml_escape(ct)));
         }
         if let Some(ref v) = item.volume {
-            xml.push_str(&format!("    <b:Volume>{}</b:Volume>\n", v));
+            xml.push_str(&format!("    <b:Volume>{}</b:Volume>\n", xml_escape(&v.to_string())));
         }
         if let Some(ref p) = item.page {
             xml.push_str(&format!("    <b:Pages>{}</b:Pages>\n", xml_escape(p)));
@@ -100,7 +107,20 @@ fn map_word_type(item_type: &crate::types::ItemType) -> &'static str {
     }
 }
 
+/// The element Word reads the container title from, for each source type
+fn container_tag(item_type: &crate::types::ItemType) -> &'static str {
+    match map_word_type(item_type) {
+        "BookSection" => "BookTitle",
+        "ConferenceProceedings" => "ConferenceName",
+        "ArticleInAPeriodical" => "PeriodicalTitle",
+        "InternetSite" => "InternetSiteTitle",
+        _ => "JournalName",
+    }
+}
+
 fn xml_escape(s: &str) -> String {
+    // XML 1.0 can't hold most control characters at all, even escaped: drop them
+    let s: String = s.chars().filter(|&c| c == '\t' || c == '\n' || c == '\r' || !c.is_control()).collect();
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
