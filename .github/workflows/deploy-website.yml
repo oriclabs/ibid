@@ -21,8 +21,9 @@ on:
 permissions:
   contents: read
 
+# One deploy at a time per target: production (main) or the shared preview (everything else)
 concurrency:
-  group: website-${{ github.ref }}
+  group: website-${{ github.ref_name == 'main' && 'production' || 'preview' }}
   cancel-in-progress: true
 
 jobs:
@@ -49,11 +50,11 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run check
 
-      # Pages publishes the production branch (main) to ibid.oriclabs.com and any
-      # other branch as a preview at <branch>.ibid.pages.dev.
+      # main publishes to ibid.oriclabs.com. Every other branch (next, a feature branch run
+      # by hand) publishes the one shared preview, https://next.ibid.pages.dev.
       - name: Publish to Cloudflare Pages
         run: npx wrangler@4 pages deploy dist --project-name=ibid --branch="$BRANCH"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          BRANCH: ${{ github.ref_name }}
+          BRANCH: ${{ github.ref_name == 'main' && 'main' || 'next' }}

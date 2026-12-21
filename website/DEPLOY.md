@@ -18,7 +18,17 @@ npm run examples   # re-render the homepage citations with the extension's engin
 ```
 
 A push to `main` that touches `website/` runs `.github/workflows/deploy-website.yml`: build,
-check, then `wrangler pages deploy`.
+check, then `wrangler pages deploy` to **ibid.oriclabs.com**.
+
+Everything that isn't `main` goes to one shared preview, **https://next.ibid.pages.dev**: pushes
+to `next`, the workflow run by hand on any other branch, and a local working copy:
+
+```sh
+cd website
+npm run preview:deploy   # build, check, publish dist/ to next.ibid.pages.dev
+```
+
+Only `main` reaches ibid.oriclabs.com; never deploy `--branch main` from a working copy.
 
 ## One-time setup
 

@@ -10,7 +10,8 @@
     "dev": "npm run tokens && astro dev",
     "build": "npm run tokens && astro build",
     "preview": "astro preview",
-    "check": "node scripts/check-site.mjs"
+    "check": "node scripts/check-site.mjs",
+    "preview:deploy": "npm run build && npm run check && npx wrangler@4 pages deploy dist --project-name ibid --branch next"
   },
   "devDependencies": {
     "@playwright/test": "^1.61.1",
