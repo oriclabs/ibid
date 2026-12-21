@@ -88,7 +88,7 @@ firefoxManifest.browser_specific_settings = {
     strict_min_version: '115.0',
     data_collection_permissions: {
       required: ['none'],
-      description: 'Ibid does not collect any user data. All citation processing happens locally. Network requests are made only for identifier lookups (DOI, ISBN) and optional style downloads.',
+      description: "Nothing is ever sent to Ibid's developer: there are no servers, accounts or analytics, your library stays in your browser and citations are formatted there. To look up a source you cite, Ibid sends only its identifier (DOI, ISBN, PMID or arXiv ID), title or address to public scholarly services; downloading a style sends its file name. Details: https://ibid.oriclabs.com/privacy",
     },
   },
 };
