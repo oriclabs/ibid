@@ -78,6 +78,16 @@ Privacy policy: paste the text of https://ibid.oriclabs.com/privacy, or link it
 Screenshots: tests/e2e/screenshots/ (light mode)
 
 
+DATA COLLECTION DECLARATION (manifest, decided 21 December 2026)
+-----------------------------------------------------------------
+
+browser_specific_settings.gecko.data_collection_permissions stays required: ["none"] for 0.2.0,
+as in 0.1.0, which AMO approved with the same lookups. Adding a required data type in an update
+can make Firefox ask existing users to agree again before they get it. Later: declare
+websiteContent and browsingActivity as optional, and ask the first time a lookup would send a
+page title or address.
+
+
 NOTES TO REVIEWER (version notes field)
 ---------------------------------------
 

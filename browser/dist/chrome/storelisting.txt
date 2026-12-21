@@ -112,7 +112,7 @@ formatting engine run; it does not allow eval or code from anywhere else.
 Data usage. What Ibid sends off the device, and only to complete a lookup the user started or
 that runs when they open Ibid on a page (described in section 3 of the privacy policy):
 the identifier (DOI, ISBN, PMID, arXiv ID), the page title, and, if the user allowed Wikipedia
-access, the page address. So tick:
+access, the page address. So tick (decided 21 December 2026):
   [x] Website content   (page titles and identifiers sent to look up details)
   [x] Web history       (the cited page's address, sent to Citoid only with Wikipedia access)
   [ ] everything else: personally identifiable information, health, financial and payment,
