@@ -199,6 +199,8 @@ jobs:
       && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
+      # For scripts/chrome-status.mjs
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           name: packages
@@ -216,6 +218,12 @@ jobs:
         run: |
           if [ -z "$EXTENSION_ID" ] || [ -z "$PUBLISHER_ID" ] || [ -z "$CLIENT_ID" ] || [ -z "$CLIENT_SECRET" ] || [ -z "$REFRESH_TOKEN" ]; then
             echo "::error::Chrome Web Store credentials are not set (see the top of release.yml)."; exit 1
+          fi
+          # A version Chrome already has (published, or submitted by hand and waiting for
+          # review) is left alone: uploading over it would replace or cancel that review
+          state=$(node scripts/chrome-status.mjs "${{ needs.plan.outputs.version }}")
+          if [ "$state" != none ]; then
+            echo "::notice::Chrome already has ${{ needs.plan.outputs.version }} ($state). Nothing uploaded."; exit 0
           fi
           # Uploads this build (replacing a draft from store-drafts.yml; listing edits saved in
           # the dashboard stay) and submits it for review
